@@ -213,8 +213,8 @@ func (fn *FnProto) addLocal(p *Parser, lcl *Local) error {
 }
 
 func (fn *FnProto) addConst(p *Parser, val any) (uint16, error) {
-	if i, found := search(fn.Constants, val, findConst); found {
-		return uint16(i), nil
+	if idx := slices.Index(fn.Constants, val); idx >= 0 {
+		return uint16(idx), nil
 	}
 	if len(fn.Constants) == p.config.MaxConst {
 		return 0, fmt.Errorf("constant overflow while adding %v", val)

@@ -249,9 +249,6 @@ const (
 	// TEST Boolean test, with conditional jump.
 	// A k	if (not R[A] == k) then pc++
 	TEST
-	// TESTNIL nil test, with conditional jump.
-	// A k	if (R[A] == nil) then pc++
-	TESTNIL
 	// TESTSET test against a value but then save it into a register. Used in short-circuit expressions
 	// that need both to jump and to produce a value, such as (a = b or c).
 	// A B k	if (not R[B] == k) then pc++ else R[A] := R[B]

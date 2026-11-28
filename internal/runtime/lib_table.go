@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/tanema/luaf/internal/parse"
 )
@@ -18,6 +19,7 @@ type (
 		hashtable map[any]any
 		metatable *Table
 		keyCache  []any
+		mx        sync.RWMutex
 	}
 )
 
@@ -89,7 +91,9 @@ func (t *Table) Get(key any) (any, error) {
 	case nil:
 		return nil, errors.New("table index is nil")
 	}
+	t.mx.RLock()
 	val, ok := t.hashtable[toKey(key)]
+	t.mx.RUnlock()
 	if !ok {
 		return nil, nil
 	}
@@ -111,6 +115,8 @@ func (t *Table) Set(key, val any) error {
 		return errors.New("table index is nil")
 	}
 	fmtKey := toKey(key)
+	t.mx.Lock()
+	defer t.mx.Unlock()
 	_, exists := t.hashtable[fmtKey]
 	if !exists {
 		t.keyCache = append(t.keyCache, fmtKey)

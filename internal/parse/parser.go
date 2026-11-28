@@ -1753,6 +1753,9 @@ func exprPath(expr expression) string {
 		case _ENVName:
 			return key.val
 		default:
+			if ex.safe {
+				return prefix + "?." + key.val
+			}
 			return prefix + "." + key.val
 		}
 	}
@@ -1811,7 +1814,6 @@ func (p *Parser) assignment(fn *FnProto, first expression) error {
 		for _, name := range names {
 			idx, ok := name.(*exIndex)
 			if !ok {
-				// this implies likely local reassignment since it is not an index on ENV
 				continue
 			}
 			if v, isVar := idx.table.(*exVariable); isVar {
@@ -2119,7 +2121,9 @@ func (p *Parser) resolveVar(fn *FnProto, name *token) (*exVariable, error) {
 			typeDefn:  lcl.typeDefn,
 			LineInfo:  name.LineInfo,
 		}, nil
-	} else if idx, ok := search(fn.UpIndexes, name.StringVal, findUpindex); ok {
+	} else if idx := slices.IndexFunc(fn.UpIndexes, func(ui Upindex) bool {
+		return ui.Name == name.StringVal
+	}); idx >= 0 {
 		return &exVariable{
 			local:     false,
 			name:      name.StringVal,
@@ -2270,18 +2274,6 @@ func toString(val any) string {
 	}
 }
 
-// this is good for slices of non-simple datatypes.
-func search[S ~[]E, E, T any](x S, target T, cmp func(E, T) bool) (int, bool) {
-	for i := range x {
-		if cmp(x[i], target) {
-			return i, true
-		}
-	}
-	return -1, false
-}
-
-func findConst(k, name any) bool               { return k == name }
-func findUpindex(ui Upindex, name string) bool { return name == ui.Name }
 func searchLastLocal(locals []*Local, name string) (int, bool) {
 	for i, lcl := range slices.Backward(locals) {
 		if lcl.name == name {

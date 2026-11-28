@@ -542,7 +542,8 @@ func (ex *exInfixOp) inferType() types.Definition {
 			}
 		}
 		return types.Bool
-	case tokenAnd, tokenOr, tokenNilCoalesce: // boolean operators any|or are often used to return the second or first value for assignment.
+	case tokenAnd, tokenOr, tokenNilCoalesce:
+		// boolean operators any|or are often used to return the second or first value for assignment.
 		return types.Any
 	default:
 		return types.Any
