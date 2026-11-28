@@ -64,6 +64,7 @@ type (
 	exIndex struct {
 		table    expression
 		key      expression
+		safe     bool
 		typeDefn types.Definition
 		LineInfo
 	}
@@ -459,6 +460,17 @@ func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 			return err
 		}
 		fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
+	case tokenNilCoalesce:
+		if err := ex.exprs[0].discharge(p, fn, dst); err != nil {
+			return err
+		}
+		fn.code(bytecode.IABx(bytecode.LOADNIL, dst+1, 1), ex.LineInfo)
+		fn.code(bytecode.IABC(bytecode.EQ, 0, dst, dst+1, false), ex.LineInfo)
+		ijmp := fn.code(bytecode.Jump(0), ex.LineInfo)
+		if err := ex.exprs[1].discharge(p, fn, dst); err != nil {
+			return err
+		}
+		fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
 	case tokenConcat:
 		for i, expr := range ex.exprs {
 			if err := expr.discharge(p, fn, dst+uint8(i)); err != nil {
@@ -530,7 +542,7 @@ func (ex *exInfixOp) inferType() types.Definition {
 			}
 		}
 		return types.Bool
-	case tokenAnd, tokenOr: // boolean operators any|or are often used to return the second or first value for assignment.
+	case tokenAnd, tokenOr, tokenNilCoalesce: // boolean operators any|or are often used to return the second or first value for assignment.
 		return types.Any
 	default:
 		return types.Any
@@ -558,6 +570,11 @@ func constFold(ex *exInfixOp) expression {
 			infix.exprs = append([]expression{ex.exprs[0]}, infix.exprs...)
 			return infix
 		}
+	} else if ex.operand == tokenNilCoalesce {
+		if exIsNil(ex.exprs[0]) {
+			return ex.exprs[1]
+		}
+		return ex
 	} else if exIsNum(ex.exprs[0]) && exIsNum(ex.exprs[1]) {
 		switch ex.operand {
 		case tokenBitwiseAnd, tokenBitwiseOrUnion, tokenBitwiseNotOrXOr, tokenShiftLeft,
@@ -785,6 +802,14 @@ func exToIntExact(ex expression) (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func exIsNil(ex expression) bool {
+	switch ex.(type) {
+	case *exNil:
+		return true
+	}
+	return false
 }
 
 func exToFloat(ex expression) float64 {

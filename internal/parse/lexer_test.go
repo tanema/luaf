@@ -60,11 +60,11 @@ func TestNextToken(t *testing.T) {
 		},
 		{
 			src: `"this is a \x0 string"`,
-			err: ptr("hexadecimal digit expected near"),
+			err: new("hexadecimal digit expected near"),
 		},
 		{
 			src: `"this is a \x string"`,
-			err: ptr("hexadecimal digit expected near"),
+			err: new("hexadecimal digit expected near"),
 		},
 		{
 			src:   `"this is a \255 string"`,
@@ -76,7 +76,7 @@ func TestNextToken(t *testing.T) {
 		},
 		{
 			src: `"this is a \256 string"`,
-			err: ptr("decimal escape too large"),
+			err: new("decimal escape too large"),
 		},
 		{
 			src:   `"this is \97 ascii string"`,
@@ -88,7 +88,7 @@ func TestNextToken(t *testing.T) {
 		},
 		{
 			src: `"this is a \s"`,
-			err: ptr("unexpected escape"),
+			err: new("unexpected escape"),
 		},
 		{
 			src:   `"this is a \z       string blah"`,
@@ -160,7 +160,7 @@ func TestNextToken(t *testing.T) {
 		},
 		{
 			src: "::foobar",
-			err: ptr("unexpected character while parsing label"),
+			err: new("unexpected character while parsing label"),
 		},
 		{
 			src:   "_foo_bar42",
@@ -172,7 +172,7 @@ func TestNextToken(t *testing.T) {
 		},
 		{
 			src: "0xG",
-			err: ptr("malformed number"),
+			err: new("malformed number"),
 		},
 		{
 			src:   "0x4.1e2p3",
@@ -218,39 +218,10 @@ func TestNextToken(t *testing.T) {
 			src:   ".0",
 			token: &token{Kind: tokenFloat, FloatVal: 0, LineInfo: linfo},
 		},
-		{
-			src:   "&",
-			token: &token{Kind: tokenBitwiseAnd, LineInfo: linfo},
-		},
-		{
-			src:   "&&",
-			token: &token{Kind: tokenAnd, LineInfo: linfo},
-		},
-		{
-			src:   "|",
-			token: &token{Kind: tokenBitwiseOrUnion, LineInfo: linfo},
-		},
-		{
-			src:   "||",
-			token: &token{Kind: tokenOr, LineInfo: linfo},
-		},
-		{
-			src:   "!=",
-			token: &token{Kind: tokenNe, LineInfo: linfo},
-		},
-		{
-			src:   "!",
-			token: &token{Kind: tokenNot, LineInfo: linfo},
-		},
-	}
-
-	operators := []tokenType{
-		tokenEq, tokenLe, tokenShiftLeft, tokenGe, tokenShiftRight, tokenNe, tokenFloorDivide,
-		tokenDots, tokenArithShiftRight,
 	}
 
 	linfo = LineInfo{Line: 1, Column: 0}
-	for _, op := range operators {
+	for _, op := range tokenOperators {
 		tests = append(tests, parseTokenTest{src: string(op), token: &token{Kind: op, LineInfo: linfo}})
 	}
 
@@ -258,15 +229,36 @@ func TestNextToken(t *testing.T) {
 		tests = append(tests, parseTokenTest{src: key, token: &token{Kind: kw, LineInfo: linfo}})
 	}
 
-	for _, test := range tests {
+	for i, test := range tests {
 		out, err := lex(test.src)
 		if test.err != nil {
-			require.ErrorContains(t, err, *test.err)
+			require.ErrorContains(t, err, *test.err, "Testcase %v failed with incorrect error %v", i, err)
 		} else {
-			require.NoError(t, err)
-			assert.Equal(t, test.token, out)
+			require.NoError(t, err, "Testcase %v failed with error %v on token %v", i, err, test.token)
+			assert.Equal(t, test.token, out, "Testcase %v failed, expected %v to equal actual value %v", i, test.token, out)
 		}
 	}
+}
+
+func TestLexSkipShebang(t *testing.T) {
+	t.Parallel()
+	luaSource := `#!/usr/bin/env lua
+print("hello world")
+`
+
+	lexer := newLexer("test", bytes.NewBufferString(luaSource))
+	tokens := []*token{}
+	var tk *token
+	var err error
+	for {
+		tk, err = lexer.Next()
+		require.NoError(t, err)
+		if tk.Kind == tokenEOS {
+			break
+		}
+		tokens = append(tokens, tk)
+	}
+	assert.Len(t, tokens, 4)
 }
 
 func TestLexSource(t *testing.T) {
@@ -329,8 +321,4 @@ func TestLexPeek(t *testing.T) {
 
 func lex(str string) (*token, error) {
 	return newLexer("test", bytes.NewBufferString(str)).Next()
-}
-
-func ptr[T any](value T) *T {
-	return &value
 }

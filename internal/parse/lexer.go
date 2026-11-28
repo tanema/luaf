@@ -42,7 +42,7 @@ type (
 func newLexer(filename string, src io.Reader) *lexer {
 	return &lexer{
 		filename: filename,
-		LineInfo: LineInfo{Line: 1},
+		Line:     1,
 		rdr:      bufio.NewReaderSize(src, 4096),
 		peeked:   []*token{},
 	}
@@ -93,6 +93,14 @@ func (lex *lexer) mustNext(expected rune) error {
 		return err
 	} else if ch != expected {
 		return lex.err(fmt.Errorf("expected rune %v but found %v", string(expected), string(ch)))
+	}
+	return nil
+}
+
+func (lex *lexer) skipShebang() error {
+	if prefix, _ := lex.rdr.Peek(2); string(prefix) == "#!" && lex.Line == 1 && lex.Column == 0 {
+		_, err := lex.rdr.ReadBytes('\n')
+		return err
 	}
 	return nil
 }
@@ -153,137 +161,207 @@ func (lex *lexer) Peek() (*token, error) {
 }
 
 func (lex *lexer) Next() (*token, error) {
+	var ch rune
+
 	if len(lex.peeked) != 0 {
 		top := lex.peeked[len(lex.peeked)-1]
 		lex.peeked = lex.peeked[:len(lex.peeked)-1]
 		return top, nil
-	}
-	if lex.peek() == '#' && lex.Line == 1 && lex.Column == 0 {
-		if err := lex.parseShebang(); err != nil {
-			return nil, err
+	} else if err := lex.skipShebang(); err != nil {
+		return nil, err
+	} else if err := lex.skipWhitespace(); err != nil {
+		if errors.Is(err, io.EOF) {
+			return &token{Kind: tokenEOS, LineInfo: lex.LineInfo}, nil
 		}
-	}
-	if err := lex.skipWhitespace(); err != nil {
+		return nil, err
+	} else if ch, err = lex.next(); err != nil {
 		if errors.Is(err, io.EOF) {
 			return &token{Kind: tokenEOS, LineInfo: lex.LineInfo}, nil
 		}
 		return nil, err
 	}
-	ch, err := lex.next()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return &token{Kind: tokenEOS, LineInfo: lex.LineInfo}, nil
-		}
-		return nil, err
-	}
+
 	peekCh := lex.peek()
-	if ch == '-' && peekCh == '-' {
-		return lex.parseComment()
-	} else if ch == '-' {
-		return lex.tokenVal(tokenMinus)
-	} else if ch == '[' && (peekCh == '=' || peekCh == '[') {
-		return lex.parseBracketedString()
-	} else if ch == '[' {
-		return lex.tokenVal(tokenOpenBracket)
-	} else if ch == '=' && peekCh == '=' {
-		return lex.takeTokenVal(tokenEq)
-	} else if ch == '=' {
-		return lex.tokenVal(tokenAssign)
-	} else if ch == '<' && peekCh == '=' {
-		return lex.takeTokenVal(tokenLe)
-	} else if ch == '<' && peekCh == '<' {
-		return lex.takeTokenVal(tokenShiftLeft)
-	} else if ch == '<' {
-		return lex.tokenVal(tokenLt)
-	} else if ch == '>' && peekCh == '=' {
-		return lex.takeTokenVal(tokenGe)
-	} else if ch == '>' && peekCh == '>' {
-		return lex.takeTokenVal(tokenShiftRight)
-	} else if ch == '>' {
-		return lex.tokenVal(tokenGt)
-	} else if ch == '~' && peekCh == '=' {
-		return lex.takeTokenVal(tokenNe)
-	} else if ch == '!' {
+	switch ch {
+	case '-':
+		switch peekCh {
+		case '-':
+			return lex.parseComment()
+		case '=':
+			return lex.takeTokenVal(tokenMinusAssign)
+		case '>':
+			return lex.takeTokenVal(tokenStabby)
+		default:
+			return lex.tokenVal(tokenMinus)
+		}
+	case '[':
+		switch peekCh {
+		case '=', '[':
+			return lex.parseBracketedString()
+		default:
+			return lex.tokenVal(tokenOpenBracket)
+		}
+	case '=':
+		switch peekCh {
+		case '=':
+			return lex.takeTokenVal(tokenEq)
+		default:
+			return lex.tokenVal(tokenAssign)
+		}
+	case '<':
+		switch peekCh {
+		case '=':
+			return lex.takeTokenVal(tokenLe)
+		case '<':
+			if _, err := lex.next(); err != nil {
+				return nil, err
+			} else if nextPeek := lex.peek(); nextPeek == '=' {
+				return lex.takeTokenVal(tokenShiftLeftAssign)
+			}
+			return lex.tokenVal(tokenShiftLeft)
+		default:
+			return lex.tokenVal(tokenLt)
+		}
+	case '>':
+		switch peekCh {
+		case '=':
+			return lex.takeTokenVal(tokenGe)
+		case '>':
+			if _, err := lex.next(); err != nil {
+				return nil, err
+			} else if nextPeek := lex.peek(); nextPeek == '=' {
+				return lex.takeTokenVal(tokenShiftRightAssign)
+			}
+			return lex.tokenVal(tokenShiftRight)
+		default:
+			return lex.tokenVal(tokenGt)
+		}
+	case '~':
+		switch peekCh {
+		case '=':
+			return lex.takeTokenVal(tokenNe)
+		case '>':
+			if _, err := lex.next(); err != nil {
+				return nil, err
+			} else if nextPeek := lex.peek(); nextPeek != '>' {
+				return nil, lex.errf("expected > near but found %q", string(nextPeek))
+			} else if _, err = lex.next(); err != nil {
+				return nil, err
+			} else if nextPeek := lex.peek(); nextPeek == '=' {
+				return lex.takeTokenVal(tokenArithShiftRightAssign)
+			}
+			return lex.tokenVal(tokenArithShiftRight)
+		default:
+			return lex.tokenVal(tokenBitwiseNotOrXOr)
+		}
+	case '!':
 		if peekCh == '=' {
-			_, err = lex.next()
-			return &token{Kind: tokenNe, Line: lex.Line, Column: lex.Column - 1}, err
+			return lex.takeTokenVal(tokenNe)
 		}
-		return &token{Kind: tokenNot, Line: lex.Line, Column: lex.Column}, err
-	} else if ch == '~' && peekCh == '>' {
-		if _, err := lex.next(); err != nil {
-			return nil, err
-		} else if nextPeek := lex.peek(); nextPeek != '>' {
-			return nil, lex.errf("expected > near but found %q", string(nextPeek))
+		return lex.tokenVal(tokenNot)
+	case '?':
+		switch peekCh {
+		case '.':
+			return lex.takeTokenVal(tokenSafeNavigation)
+		case '?':
+			return lex.takeTokenVal(tokenNilCoalesce)
+		default:
+			return lex.tokenVal(tokenQuestion)
 		}
-		return lex.takeTokenVal(tokenArithShiftRight)
-	} else if ch == '~' {
-		return lex.tokenVal(tokenBitwiseNotOrXOr)
-	} else if ch == '/' && peekCh == '/' {
-		return lex.takeTokenVal(tokenFloorDivide)
-	} else if ch == '/' {
-		return lex.tokenVal(tokenDivide)
-	} else if ch == '.' {
+	case '/':
+		switch peekCh {
+		case '/':
+			return lex.takeTokenVal(tokenFloorDivide)
+		case '=':
+			return lex.takeTokenVal(tokenDivideAssign)
+		default:
+			return lex.tokenVal(tokenDivide)
+		}
+	case '.':
 		if unicode.IsDigit(peekCh) {
 			return lex.parseNumber(ch)
 		} else if peekCh == '.' {
 			if _, err := lex.next(); err != nil {
 				return nil, err
 			}
-			if lex.peek() == '.' {
+			switch pk := lex.peek(); pk {
+			case '.':
 				return lex.takeTokenVal(tokenDots)
+			case '=':
+				return lex.takeTokenVal(tokenConcatAssign)
+			default:
+				return lex.tokenVal(tokenConcat)
 			}
-			return lex.tokenVal(tokenConcat)
 		}
 		return lex.tokenVal(tokenPeriod)
-	} else if ch == '+' {
+	case '+':
+		if peekCh == '=' {
+			return lex.takeTokenVal(tokenAddAssign)
+		}
 		return lex.tokenVal(tokenAdd)
-	} else if ch == '*' {
+	case '*':
+		if peekCh == '=' {
+			return lex.takeTokenVal(tokenMultiplyAssign)
+		}
 		return lex.tokenVal(tokenMultiply)
-	} else if ch == '%' {
+	case '%':
+		if peekCh == '=' {
+			return lex.takeTokenVal(tokenModuloAssign)
+		}
 		return lex.tokenVal(tokenModulo)
-	} else if ch == '^' {
+	case '^':
 		return lex.tokenVal(tokenExponent)
-	} else if ch == '&' {
-		if peekCh == '&' {
-			_, err = lex.next()
-			return &token{Kind: tokenAnd, Line: lex.Line, Column: lex.Column - 1}, err
+	case '&':
+		switch peekCh {
+		case '&':
+			return lex.takeTokenVal(tokenAnd)
+		case '=':
+			return lex.takeTokenVal(tokenBitwiseAndAssign)
+		default:
+			return lex.tokenVal(tokenBitwiseAnd)
 		}
-		return &token{Kind: tokenBitwiseAnd, Line: lex.Line, Column: lex.Column}, err
-	} else if ch == '|' {
-		if peekCh == '|' {
-			_, err = lex.next()
-			return &token{Kind: tokenOr, Line: lex.Line, Column: lex.Column - 1}, err
+	case '|':
+		switch peekCh {
+		case '|':
+			return lex.takeTokenVal(tokenOr)
+		case '=':
+			return lex.takeTokenVal(tokenBitwiseOrUnionAssign)
+		default:
+			return lex.tokenVal(tokenBitwiseOrUnion)
 		}
-		return &token{Kind: tokenBitwiseOrUnion, Line: lex.Line, Column: lex.Column}, err
-	} else if ch == ':' {
+	case ':':
 		if lex.peek() == ':' {
 			return lex.parseLabel()
 		}
 		return lex.tokenVal(tokenColon)
-	} else if ch == ',' {
+	case ',':
 		return lex.tokenVal(tokenComma)
-	} else if ch == ';' {
+	case ';':
 		return lex.tokenVal(tokenSemiColon)
-	} else if ch == '#' {
+	case '#':
 		return lex.tokenVal(tokenLength)
-	} else if ch == '(' {
+	case '(':
 		return lex.tokenVal(tokenOpenParen)
-	} else if ch == ')' {
+	case ')':
 		return lex.tokenVal(tokenCloseParen)
-	} else if ch == '{' {
+	case '{':
 		return lex.tokenVal(tokenOpenCurly)
-	} else if ch == '}' {
+	case '}':
 		return lex.tokenVal(tokenCloseCurly)
-	} else if ch == ']' {
+	case ']':
 		return lex.tokenVal(tokenCloseBracket)
-	} else if ch == '"' || ch == '\'' {
+	case '"', '\'':
 		return lex.parseString(ch)
-	} else if unicode.IsDigit(ch) {
-		return lex.parseNumber(ch)
-	} else if unicode.IsLetter(ch) || ch == '_' {
+	case '_':
 		return lex.parseIdentifier(ch)
+	default:
+		if unicode.IsDigit(ch) {
+			return lex.parseNumber(ch)
+		} else if unicode.IsLetter(ch) {
+			return lex.parseIdentifier(ch)
+		}
+		return nil, lex.errf("unexpected character %v", string(ch))
 	}
-	return nil, lex.errf("unexpected character %v", string(ch))
 }
 
 func (lex *lexer) parseLabel() (*token, error) {
@@ -630,16 +708,6 @@ func (lex *lexer) writeNext(number *bytes.Buffer) error {
 		return lex.err(err)
 	}
 	return nil
-}
-
-func (lex *lexer) parseShebang() error {
-	for {
-		if ch, err := lex.next(); err != nil {
-			return err
-		} else if ch == '\n' {
-			return nil
-		}
-	}
 }
 
 func (lex *lexer) parseComment() (*token, error) {

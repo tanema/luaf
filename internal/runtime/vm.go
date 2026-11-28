@@ -467,6 +467,11 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			if expected != actual {
 				f.pc++
 			}
+		case bytecode.TESTNIL:
+			value := vm.get(f, bytecode.GetA(instruction), false)
+			if value == nil {
+				f.pc++
+			}
 		case bytecode.LEN:
 			val := vm.get(f, bytecode.GetB(instruction), bytecode.GetK(instruction))
 			dst := f.framePointer + bytecode.GetA(instruction)

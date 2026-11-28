@@ -44,11 +44,13 @@ var              ::= Name | prefixexp ‘[’ exp ‘]’ | prefixexp ‘.’ Na
 namelist         ::= Name {‘,’ Name}
 explist          ::= exp {‘,’ exp}
 exp              ::= nil | false | true | Numeral | LiteralString | ‘...’ | functiondef | 
-                     prefixexp | tableconstructor | exp binop exp | unop exp 
+                     shortfunctiondef | prefixexp | tableconstructor | exp binop exp | 
+                     unop exp 
 prefixexp        ::= var | functioncall | ‘(’ exp ‘)’
 functioncall     ::= prefixexp args | prefixexp ‘:’ Name args 
 args             ::= ‘(’ [explist] ‘)’ | tableconstructor | LiteralString 
 functiondef      ::= function funcbody
+shortfunctiondef ::= ‘|’ [parlist] ‘|’ '->' exp | Name '->' exp
 funcbody         ::= ‘(’ [parlist] ‘)’ block end
 parlist          ::= namelist [‘,’ varargparam] | varargparam
 varargparam      ::= ‘...’ [Name]
@@ -56,10 +58,11 @@ tableconstructor ::= ‘{’ [fieldlist] ‘}’
 fieldlist        ::= field {fieldsep field} [fieldsep]
 field            ::= ‘[’ exp ‘]’ ‘=’ exp | Name ‘=’ exp | exp
 fieldsep         ::= ‘,’ | ‘;’
-binop            ::= ‘+’ | ‘-’ | ‘*’ | ‘/’ | ‘//’ | ‘^’ | ‘%’ | 
-                     ‘&’ | ‘~’ | ‘|’ | ‘>>’ | ‘<<’ | ‘..’ | 
-                     ‘<’ | ‘<=’ | ‘>’ | ‘>=’ | ‘==’ | ‘~=’ | 
-                     and | or
+binop            ::= ‘+’ | '+=' | ‘-’ | '-=' | ‘*’ | '*=' | ‘/’ | ‘/=’ | ‘//’ | 
+                     ‘^’ | ‘%’ | '%=' | ‘&’ | '&=' | ‘~’ | ‘|’ | '|=' | ‘>>’ | 
+                     '=>>' | ‘<<’ | ‘<<=’ | '~>>' | '~>>=' | ‘..’ | '..=' | 
+                     ‘<’ | ‘<=’ | ‘>’ | ‘>=’ | ‘==’ | ‘~=’ | 'and' | 'or' |  
+                     '&&' | '||' | '??'
 unop             ::= ‘-’ | not | ‘#’ | ‘~’
 ```
 

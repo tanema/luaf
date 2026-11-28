@@ -1379,9 +1379,9 @@ func (p *Parser) typestat(fn *FnProto) (types.Definition, error) {
 		tk, err := p.peek()
 		if err != nil {
 			return nil, err
-		} else if tk.Kind == tokenOptional {
+		} else if tk.Kind == tokenQuestion {
 			defn = &types.Union{Defn: []types.Definition{stype, types.Nil}}
-			p.mustnext(tokenOptional)
+			p.mustnext(tokenQuestion)
 			tk, err = p.peek()
 			if err != nil {
 				return nil, err
@@ -1860,7 +1860,7 @@ func (p *Parser) expr(fn *FnProto, limit int) (expression, error) {
 	} else if tk.isUnary() {
 		if err = p.next(tk.Kind); err != nil {
 			return nil, err
-		} else if desc, err = p.expr(fn, unaryPriority); err != nil {
+		} else if desc, err = p.expr(fn, unaryPrecedence); err != nil {
 			return nil, err
 		}
 		desc = unaryExpression(tk, desc)
@@ -1871,9 +1871,9 @@ func (p *Parser) expr(fn *FnProto, limit int) (expression, error) {
 	if err != nil {
 		return nil, err
 	}
-	for op.isBinary() && binaryPriority[op.Kind][0] > limit {
+	for op.isBinary() && binaryPrecedence[op.Kind][0] > limit {
 		p.mustnext(op.Kind)
-		rdesc, err := p.expr(fn, binaryPriority[op.Kind][1])
+		rdesc, err := p.expr(fn, binaryPrecedence[op.Kind][1])
 		if err != nil {
 			return nil, err
 		}
@@ -2014,6 +2014,19 @@ func (p *Parser) suffixedexp(fn *FnProto) (expression, error) {
 			expr = &exIndex{
 				table:    expr,
 				key:      &exString{val: key.StringVal, LineInfo: key.LineInfo},
+				typeDefn: types.Any,
+				LineInfo: key.LineInfo,
+			}
+		case tokenSafeNavigation:
+			p.mustnext(tokenPeriod)
+			key, err := p.consumeToken(tokenIdentifier)
+			if err != nil {
+				return nil, err
+			}
+			expr = &exIndex{
+				table:    expr,
+				key:      &exString{val: key.StringVal, LineInfo: key.LineInfo},
+				safe:     true,
 				typeDefn: types.Any,
 				LineInfo: key.LineInfo,
 			}
