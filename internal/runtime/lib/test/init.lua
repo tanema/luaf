@@ -55,4 +55,5 @@ return {
   skip = util.skip,
   fail = util.fail,
   assert = require("test.assert"),
+  newLib = require("test.describe"),
 }

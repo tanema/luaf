@@ -71,7 +71,7 @@
     - [ ] `test` run builtin testing functionality on codebase
         - [x] Loads all `*_test.lua` files in paths and runs them, with describe defined.
         - [x] Run built in library
-        - [ ] support single file tests
+        - [x] support single file tests
         - [ ] switch to describe/it interface instead of return table suite interface.
     - [ ] `doc` extract documentation for the codebase and output in specified format.
         - [x] command
