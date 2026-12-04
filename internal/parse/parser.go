@@ -388,7 +388,8 @@ func (p *Parser) stat(fn *FnProto) error {
 			return err
 		} else if tk, err := p.peek(); err != nil {
 			return err
-		} else if tk.Kind == tokenAssign || tk.Kind == tokenCompoundAssignment || tk.Kind == tokenComma {
+		} else if tk.Kind == tokenAssign || tk.Kind == tokenCompoundAssignment ||
+			tk.Kind == tokenNe || tk.Kind == tokenComma {
 			return p.assignment(fn, expr)
 		}
 		return p.parseErr(tk, fmt.Errorf("unexpected expression %v", reflect.TypeOf(expr)))
@@ -1812,7 +1813,7 @@ func (p *Parser) assignment(fn *FnProto, first expression) error {
 		}
 		names = append(names, expr)
 	}
-	tk, err := p.consumeToken(tokenAssign, tokenCompoundAssignment)
+	tk, err := p.consumeToken(tokenAssign, tokenCompoundAssignment, tokenNe)
 	if err != nil {
 		return err
 	}
@@ -1822,6 +1823,9 @@ func (p *Parser) assignment(fn *FnProto, first expression) error {
 			name = exprPath(first)
 		}
 		p.documentation.AddVar(name)
+	}
+	if tk.Kind == tokenNe {
+		tk = &token{Kind: tokenCompoundAssignment, SubKind: tokenBitwiseNotOrXOr, LineInfo: tk.LineInfo}
 	}
 	isCompoundAssign := tk.Kind == tokenCompoundAssignment
 	for _, name := range names {

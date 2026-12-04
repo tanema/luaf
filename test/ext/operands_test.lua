@@ -270,6 +270,8 @@ function opTests.testCompoundAssignArithmetic()
 	t.assert.Eq(6.0, x)
 	x %= 4
 	t.assert.Eq(2.0, x)
+	x ~= 4
+	t.assert.Eq(6, x)
 
 	local s = "10"
 	s += 1
