@@ -3,6 +3,7 @@ package runtime
 func createDebugLib() *Table {
 	return &Table{
 		hashtable: map[any]any{
+			// debug is defined in builtin
 			"traceback": Fn("debug.traceback", stdDebugTraceback),
 			"getinfo":   Fn("debug.getinfo", stdDebugGetInfo),
 		},

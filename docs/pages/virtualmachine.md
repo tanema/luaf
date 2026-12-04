@@ -1,6 +1,7 @@
 ---
 layout: doc
-title: Lua Virtual Machine
+title: Luaf Runtime, Bytecode & Virtual Machine
+tags: luaf
 ---
 
 The large majority of this document was reference from [lua 5.3 bytecode refernce](https://the-ravi-programming-language.readthedocs.io/en/latest/lua_bytecode_reference.html)

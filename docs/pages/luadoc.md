@@ -1,4 +1,9 @@
-# LuaDoc
+---
+layout: doc
+title: LuaDoc Design Reference
+tags: lua luaf
+---
+
 I want to try documentation parsing and output so I am using emmyLua as reference for 
 a community format so that I can validate my tooling easy.
 

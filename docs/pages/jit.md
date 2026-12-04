@@ -1,6 +1,7 @@
 ---
 layout: doc
 title: Writing a JIT language
+tags: learnings
 ---
 
 > 🐉 HERE BE DRAGONS I CANNOT GUARANTEE THAT ANY OF THIS IS CORRECT

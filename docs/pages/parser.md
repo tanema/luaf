@@ -1,6 +1,7 @@
 ---
 layout: doc
-title: Lua Parsing
+title: Luaf Parsing Implementation Notes
+tags: luaf lua
 ---
 ## AST vs Immediate Code Generation
 

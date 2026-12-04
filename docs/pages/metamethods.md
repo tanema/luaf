@@ -1,6 +1,7 @@
 ---
 layout: doc
-title: Metamethods
+title: Lua Metamethods Reference
+tags: lua
 ---
 
 Almost every value in Lua can have a metatable. This metatable is an ordinary Lua table

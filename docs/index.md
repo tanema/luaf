@@ -12,13 +12,14 @@ aims to make lua a more feature complete language.
 I have some living documents that I update on what I learn about implementing lua
 and other programming languages.
 
-- [References](/pages/references.md)
-- [Parsing](/pages/parser.md)
-- [Runtime, Bytecode & Virtual Machine](/pages/virtualmachine.md)
-- [Lua Metamethods](/pages/metamethods.md)
-- [Upvalues](/pages/upvalues.md)
+- [References used for Implementation](/pages/references.md)
+- [Luaf Feature Reference](/pages/feature_reference.md)
+- [Luaf Parsing Implementation Notes](/pages/parser.md)
+- [Luaf Runtime, Bytecode & Virtual Machine](/pages/virtualmachine.md)
+- [Lua Metamethods Reference](/pages/metamethods.md)
+- [Lua Upvalues Reference](/pages/upvalues.md)
 - [JIT learnings](/pages/jit.md)
-- [LuaDoc Design](/pages/luadoc.md)
+- [LuaDoc Design Reference](/pages/luadoc.md)
 
 ## Dev Log
 

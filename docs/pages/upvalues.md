@@ -1,6 +1,7 @@
 ---
 layout: doc
-title: Upvalue Life-Cycle
+title: Lua Upvalues Reference
+tags: lua
 ---
 
 Upvalues are an encapsulation concept that allows for values to be enclosed in
