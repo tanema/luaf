@@ -40,6 +40,7 @@ type (
 		register  uint8
 		startPC   int
 		endPC     int
+		vararg    bool
 		LineInfo
 	}
 	labelEntry struct {
@@ -74,17 +75,18 @@ type (
 		prev  *FnProto // parent FnProto or scope
 		gotos map[string][]gotoEntry
 
-		Name       string
-		Filename   string
-		Locals     []*Local // name mapped to stack index of where the local was loaded
-		AllLocals  []*Local // every local ever declared, including ones whose scope has closed
-		labels     []map[string]labelEntry
-		Constants  []any      // constant values to be loaded into the stack
-		UpIndexes  []Upindex  // name mapped to upindex
-		ByteCodes  []uint32   // bytecode for this function
-		FnTable    []*FnProto // indexes of functions in constants
-		LineTrace  []LineInfo
-		References []Reference
+		Name           string
+		Filename       string
+		Locals         []*Local // name mapped to stack index of where the local was loaded
+		AllLocals      []*Local // every local ever declared, including ones whose scope has closed
+		labels         []map[string]labelEntry
+		Constants      []any      // constant values to be loaded into the stack
+		UpIndexes      []Upindex  // name mapped to upindex
+		ByteCodes      []uint32   // bytecode for this function
+		FnTable        []*FnProto // indexes of functions in constants
+		LineTrace      []LineInfo
+		References     []Reference
+		HasNamedVararg bool
 
 		defn     *types.Function
 		typeDefs map[string]types.Definition
@@ -93,12 +95,11 @@ type (
 		Arity int64 // parameter count
 		// parsing only data
 		stackPointer uint8 // stack pointer
-		Varargs      bool  // if the function call has varargs
 	}
 )
 
 const fnProtoTemplate = `{{.Name}} <{{.Filename}}:{{.Line}}> ({{.ByteCodes | len}} instructions)
-{{.Arity}}{{if .Varargs}}+{{end}} params, {{.UpIndexes | len}} upvalues,
+{{.Arity}} params, {{.UpIndexes | len}} upvalues,
 {{- .Locals}} locals,
 {{- .Constants | len}} constants, {{.FnTable | len}} functions
 {{- range $i, $code := .ByteCodes}}
@@ -111,27 +112,40 @@ const fnProtoTemplate = `{{.Name}} <{{.Filename}}:{{.Line}}> ({{.ByteCodes | len
 // NewFnProto creates a new FnProto for parsing. It is the result from parsing that
 // contains the bytecode and debugging information for if an error happens.
 func NewFnProto(
-	filename, name string, prev *FnProto, params []*Local, vararg bool, defn *types.Function, linfo LineInfo,
+	filename, name string, prev *FnProto, params []*Local, linfo LineInfo,
 ) *FnProto {
+	paramTypes := make([]types.NamedPair, len(params))
+	for i, param := range params {
+		paramTypes[i] = types.NamedPair{
+			Name: param.name,
+			Defn: param.typeDefn,
+		}
+	}
+	defn := &types.Function{Params: paramTypes}
+	hasNamedVararg := len(params) > 0 && params[len(params)-1].vararg
+	arity := int64(len(params))
+	if hasNamedVararg {
+		arity--
+	}
 	for i, p := range params {
 		p.register = uint8(i)
 		p.startPC = 0
 		p.endPC = -1
 	}
 	return &FnProto{
-		Filename:     filename,
-		Name:         name,
-		LineInfo:     linfo,
-		prev:         prev,
-		Arity:        int64(len(params)),
-		Varargs:      vararg,
-		stackPointer: uint8(len(params)),
-		Locals:       params,
-		AllLocals:    append([]*Local{}, params...),
-		labels:       []map[string]labelEntry{},
-		gotos:        map[string][]gotoEntry{},
-		defn:         defn,
-		typeDefs:     map[string]types.Definition{},
+		Filename:       filename,
+		Name:           name,
+		LineInfo:       linfo,
+		prev:           prev,
+		Arity:          arity,
+		stackPointer:   uint8(len(params)),
+		Locals:         params,
+		AllLocals:      append([]*Local{}, params...),
+		HasNamedVararg: hasNamedVararg,
+		labels:         []map[string]labelEntry{},
+		gotos:          map[string][]gotoEntry{},
+		defn:           defn,
+		typeDefs:       map[string]types.Definition{},
 	}
 }
 
@@ -163,11 +177,6 @@ func NewEmptyFnProto(name string, rootFn *FnProto) *FnProto {
 		"main",
 		rootFn,
 		[]*Local{},
-		true,
-		&types.Function{
-			Params: []types.NamedPair{},
-			Return: []types.Definition{types.Any},
-		},
 		LineInfo{},
 	)
 }
@@ -180,7 +189,6 @@ func NewFnProtoFrom(fn *FnProto) *FnProto {
 		LineInfo:     fn.LineInfo,
 		prev:         fn.prev,
 		Arity:        fn.Arity,
-		Varargs:      fn.Varargs,
 		Locals:       fn.Locals,
 		Constants:    fn.Constants,
 		FnTable:      fn.FnTable,

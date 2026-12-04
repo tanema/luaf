@@ -79,6 +79,8 @@ const (
 	InterruptYield
 )
 
+var safeCallNoop = Fn("safe call", func(*VM, []any) ([]any, error) { return nil, nil })
+
 var forNumMsgs = []string{
 	"bad 'for' initial value (number expected, got %v)",
 	"bad 'for' limit (number expected, got %v)",
@@ -695,6 +697,13 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 						goto VM_ERROR
 					}
 					nargs++
+				case nil:
+					if bytecode.GetK(instruction) {
+						fnVal = safeCallNoop
+						break RESOLVE_FN_LOOP
+					}
+					err = vm.annotate(callerFrame, fnReg, fmt.Errorf("attempt to call a %s value", nameOfType(fnVal)))
+					goto VM_ERROR
 				default:
 					err = vm.annotate(callerFrame, fnReg, fmt.Errorf("attempt to call a %s value", nameOfType(fnVal)))
 					goto VM_ERROR
@@ -710,23 +719,36 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			switch tfn := fnVal.(type) {
 			case *Closure:
 				var xargs []any
-				if ifn+1+tfn.val.Arity < vm.top {
-					xargs = make([]any, max(vm.top-(ifn+tfn.val.Arity)-1, 0))
-					copy(xargs, vm.Stack[ifn+1+tfn.val.Arity:vm.top])
+				arity := tfn.val.Arity
+				framePointer := ifn + 1
+
+				// All vars after non-vararg params are extracted into xargs
+				if framePointer+arity < vm.top {
+					xargs = make([]any, max(vm.top-(ifn+arity)-1, 0))
+					copy(xargs, vm.Stack[framePointer+arity:vm.top])
 				}
+
+				if tfn.val.HasNamedVararg {
+					if err = vm.setStack(framePointer+arity, NewTable(xargs, nil)); err != nil {
+						goto VM_ERROR
+					}
+					arity++
+				}
+
 				f = &frame{
 					prev:         f,
 					fn:           tfn.val,
-					framePointer: ifn + 1,
+					framePointer: framePointer,
 					pc:           -1, // because at the end of this instruction it will be incremented
 					xargs:        xargs,
 					upvals:       tfn.upvalues,
 					openBrokers:  []*upvalueBroker{},
 					tbcValues:    []int64{},
 				}
-				if argc := vm.top - f.framePointer; argc < f.fn.Arity {
-					for i := argc; i < f.fn.Arity; i++ {
-						if err = vm.setStack(f.framePointer+i, nil); err != nil {
+				// If the stack is smaller than parameters, pad it out
+				if argc := vm.top - framePointer; argc < arity {
+					for i := argc; i < arity; i++ {
+						if err = vm.setStack(framePointer+i, nil); err != nil {
 							goto VM_ERROR
 						}
 					}

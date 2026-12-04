@@ -80,7 +80,7 @@ func createDefaultEnv(withLibs bool) *Table {
 
 func stdCollectgarbage(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "collectgarbage", "~string"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	mode := "collect"
 	if len(args) > 0 {
@@ -109,28 +109,28 @@ func stdprintaux(vm *VM, args []any, out io.Writer, split string) ([]any, error)
 	for i, arg := range args {
 		str, err := vm.toString(arg)
 		if err != nil {
-			return nil, err
+			return []any{nil}, err
 		}
 		strParts[i] = str
 	}
 	_, err := fmt.Fprintln(out, strings.Join(strParts, split))
-	return nil, err
+	return []any{nil}, err
 }
 
 func stdToString(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "tostring", "value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	str, err := vm.toString(args[0])
 	if err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	return []any{str}, nil
 }
 
 func stdToNumber(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "tonumber", "value", "~number"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	base := 10
 	if len(args) > 1 {
@@ -138,11 +138,11 @@ func stdToNumber(_ *VM, args []any) ([]any, error) {
 		case int64, float64:
 			parsedBase, err := strconv.Atoi(ToString(args[1]))
 			if err != nil {
-				return nil, argumentErr(2, "tonumber", errors.New("number has no integer representation"))
+				return []any{nil}, argumentErr(2, "tonumber", errors.New("number has no integer representation"))
 			}
 			base = parsedBase
 		default:
-			return nil, argumentErr(2, "tonumber", fmt.Errorf("number expected, got %v", typeName(baseVal)))
+			return []any{nil}, argumentErr(2, "tonumber", fmt.Errorf("number expected, got %v", typeName(baseVal)))
 		}
 	}
 	return []any{toNumber(args[0], base)}, nil
@@ -150,14 +150,14 @@ func stdToNumber(_ *VM, args []any) ([]any, error) {
 
 func stdType(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "type", "value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	return []any{typeName(args[0])}, nil
 }
 
 func stdNext(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "next", "table", "~value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 
 	table := args[0].(*Table)
@@ -199,10 +199,10 @@ func stdNext(vm *VM, args []any) ([]any, error) {
 
 func stdSetMetatable(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "setmetatable", "table", "~table"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	if method := findMetavalue(parse.MetaMeta, args[0]); method != nil {
-		return nil, errors.New("cannot set a metatable on a table with the __metatable metamethod defined")
+		return []any{nil}, errors.New("cannot set a metatable on a table with the __metatable metamethod defined")
 	}
 	table := args[0].(*Table)
 	if len(args) > 1 {
@@ -215,7 +215,7 @@ func stdSetMetatable(_ *VM, args []any) ([]any, error) {
 
 func stdGetMetatable(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "getmetatable", "value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	if method := findMetavalue(parse.MetaMeta, args[0]); method != nil {
 		return []any{method}, nil
@@ -229,7 +229,7 @@ func stdGetMetatable(_ *VM, args []any) ([]any, error) {
 
 func stdError(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "error", "~value", "~number"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	var errObj any
 	if len(args) > 0 {
@@ -239,12 +239,12 @@ func stdError(vm *VM, args []any) ([]any, error) {
 	if len(args) > 1 {
 		level = int(toInt(args[1]))
 	}
-	return nil, newUserErr(vm, level, errObj)
+	return []any{nil}, newUserErr(vm, level, errObj)
 }
 
 func stdWarn(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "warn", "value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	return warn(vm, args...)
 }
@@ -267,7 +267,7 @@ func warn(vm *VM, args ...any) ([]any, error) {
 
 func stdXPCall(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "xpcall", "function|table", "function|table"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	values, err := vm.call(args[0], args[2:])
 	if err != nil {
@@ -279,25 +279,25 @@ func stdXPCall(vm *VM, args []any) ([]any, error) {
 
 func stdRawGet(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "rawget", "table", "value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	res, err := args[0].(*Table).Get(args[1])
 	if err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	return []any{res}, nil
 }
 
 func stdRawSet(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "rawset", "table", "value", "value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	return []any{}, args[0].(*Table).Set(args[1], args[2])
 }
 
 func stdRawEq(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "rawequal", "value", "value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	lVal, rVal := args[0], args[1]
 
@@ -323,7 +323,7 @@ func stdRawEq(_ *VM, args []any) ([]any, error) {
 
 func stdRawLen(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "rawlen", "string|table"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	switch tval := args[0].(type) {
 	case string:
@@ -336,7 +336,7 @@ func stdRawLen(_ *VM, args []any) ([]any, error) {
 
 func stdLoad(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "load", "string|function", "~string", "~string", "~value"); err != nil {
-		return nil, err
+		return []any{nil}, err
 	}
 	var src string
 	chunkname := "chunk"
@@ -358,7 +358,7 @@ func stdLoad(vm *VM, args []any) ([]any, error) {
 				break
 			}
 			if _, err := buf.WriteString(str); err != nil {
-				return nil, err
+				return []any{nil}, err
 			}
 		}
 

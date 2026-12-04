@@ -728,7 +728,7 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 		}
 
 		if argIndex >= len(args) {
-			return "", errors.New("no value")
+			return "", fmt.Errorf("formatString: no value at %v for format %v", i, string(tmpl[i]))
 		}
 
 		arg := args[argIndex]

@@ -56,11 +56,11 @@ func TestParser(t *testing.T) {
 		{
 			description: "suffix expression",
 			input:       `class.name:foo(bar)`,
-			constants:   []any{"name", "class", "foo", "bar"},
+			constants:   []any{"class", "name", "foo", "bar"},
 			upindexes:   []Upindex{_envUpIndex},
 			bytecodes: []uint32{
-				bytecode.IABC(bytecode.GETTABUP, 0, 0, 1, true),
-				bytecode.IABC(bytecode.GETTABLE, 0, 0, 0, true),
+				bytecode.IABC(bytecode.GETTABUP, 0, 0, 0, true),
+				bytecode.IABC(bytecode.GETTABLE, 0, 0, 1, true),
 				bytecode.IABC(bytecode.SELF, 0, 0, 2, true),
 				bytecode.IABC(bytecode.GETTABUP, 2, 0, 3, true),
 				bytecode.IABC(bytecode.CALL, 0, 3, 2, false),
@@ -156,7 +156,6 @@ testFn()
 				t.Helper()
 				testFn := fn.FnTable[0]
 				assert.Equal(t, int64(2), testFn.Arity)
-				assert.True(t, testFn.Varargs)
 				assert.Equal(t, []any{"print"}, testFn.Constants)
 				compareFn(t, TestFn{
 					locals: []*Local{
@@ -200,13 +199,13 @@ testFn()
 			locals: []*Local{
 				{name: "greet", upvalRef: false, typeDefn: types.String, startPC: 1, endPC: -1},
 			},
-			constants: []any{"hello world", "robot", "tbl", "testFn"},
+			constants: []any{"hello world", "tbl", "robot", "testFn"},
 			upindexes: []Upindex{_envUpIndex},
 			bytecodes: []uint32{
 				bytecode.IABx(bytecode.LOADK, 0, 0),              // "hello world"
 				bytecode.IABx(bytecode.CLOSURE, 1, 0),            // function
-				bytecode.IABC(bytecode.GETTABUP, 2, 0, 2, true),  // ENV[tbl]
-				bytecode.IABC(bytecode.GETTABLE, 2, 2, 1, true),  // tbl["robot"]
+				bytecode.IABC(bytecode.GETTABUP, 2, 0, 1, true),  // ENV[tbl]
+				bytecode.IABC(bytecode.GETTABLE, 2, 2, 2, true),  // tbl["robot"]
 				bytecode.IABx(bytecode.LOADK, 3, 3),              // testFn
 				bytecode.IABC(bytecode.SETTABLE, 2, 3, 1, false), // tbl["robot"]["testFn"] = function
 				bytecode.IABC(bytecode.GETTABUP, 1, 0, 3, true),  // ENV["testFn"] # this is bad lua but accurate bytecode
@@ -219,6 +218,74 @@ testFn()
 			input:       `return 42`,
 			bytecodes: []uint32{
 				bytecode.IAsBx(bytecode.LOADI, 0, 42),
+				bytecode.Return(0, 1),
+			},
+			stackpointer: 1,
+		},
+		{
+			description: "nil coalesce",
+			input:       `return a ?? 1`,
+			constants:   []any{"a"},
+			upindexes:   []Upindex{_envUpIndex},
+			bytecodes: []uint32{
+				bytecode.IABC(bytecode.GETTABUP, 0, 0, 0, true),
+				bytecode.IABx(bytecode.LOADNIL, 1, 0),
+				bytecode.IABC(bytecode.EQ, 0, 0, 1, false),
+				bytecode.Jump(1),
+				bytecode.IAsBx(bytecode.LOADI, 0, 1),
+				bytecode.Return(0, 1),
+			},
+			stackpointer: 1,
+		},
+		{
+			description: "nil coalesce folds nil lhs",
+			input:       `return nil ?? 1`,
+			bytecodes: []uint32{
+				bytecode.IAsBx(bytecode.LOADI, 0, 1),
+				bytecode.Return(0, 1),
+			},
+			stackpointer: 1,
+		},
+		{
+			description: "nil coalesce folds number lhs",
+			input:       `return 0 ?? 42`,
+			bytecodes: []uint32{
+				bytecode.IAsBx(bytecode.LOADI, 0, 0),
+				bytecode.Return(0, 1),
+			},
+			stackpointer: 1,
+		},
+		{
+			description: "nil coalesce folds string lhs",
+			input:       `return "" ?? 42`,
+			constants:   []any{""},
+			bytecodes: []uint32{
+				bytecode.IABx(bytecode.LOADK, 0, 0),
+				bytecode.Return(0, 1),
+			},
+			stackpointer: 1,
+		},
+		{
+			description: "nil coalesce folds false lhs",
+			input:       `return false ?? 42`,
+			bytecodes: []uint32{
+				bytecode.Bool(false, 0),
+				bytecode.Return(0, 1),
+			},
+			stackpointer: 1,
+		},
+		{
+			description: "ternary",
+			input:       `return a ? 1 : 2`,
+			constants:   []any{"a"},
+			upindexes:   []Upindex{_envUpIndex},
+			bytecodes: []uint32{
+				bytecode.IABC(bytecode.GETTABUP, 0, 0, 0, true),
+				bytecode.IAB(bytecode.TEST, 0, 0),
+				bytecode.Jump(2),
+				bytecode.IAsBx(bytecode.LOADI, 0, 1),
+				bytecode.Jump(1),
+				bytecode.IAsBx(bytecode.LOADI, 0, 2),
 				bytecode.Return(0, 1),
 			},
 			stackpointer: 1,
@@ -553,8 +620,6 @@ testFn()
 				"main",
 				p.rootfn,
 				[]*Local{},
-				false,
-				&types.Function{Params: []types.NamedPair{}, Return: []types.Definition{types.Any}},
 				LineInfo{},
 			)
 
@@ -624,14 +689,57 @@ func TestContinueOutsideLoop(t *testing.T) {
 		"main",
 		p.rootfn,
 		[]*Local{},
-		false,
-		&types.Function{Params: []types.NamedPair{}, Return: []types.Definition{types.Any}},
 		LineInfo{},
 	)
 
 	err := p.chunk(fn)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "use of a continue outside of loop")
+}
+
+func TestNamedVarargParams(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		input          string
+		arity          int64
+		hasNamedVararg bool
+	}{
+		{input: `local function f(a, b) end`, arity: 2, hasNamedVararg: false},
+		{input: `local function f(a, ...) end`, arity: 1, hasNamedVararg: false},
+		{input: `local function f(a, ...rest) end`, arity: 1, hasNamedVararg: true},
+		{input: `local function f(...rest) end`, arity: 0, hasNamedVararg: true},
+		{input: `local t = {} function t:m(...rest) end`, arity: 1, hasNamedVararg: true},
+		{input: `local f = |a, ...rest| -> rest`, arity: 1, hasNamedVararg: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			t.Parallel()
+			p := &Parser{
+				rootfn: newRootFn(),
+				lex:    newLexer("test", bytes.NewBufferString(tc.input)),
+				config: conf.New(),
+			}
+			fn := NewFnProto("test", "main", p.rootfn, []*Local{}, LineInfo{})
+			require.NoError(t, p.chunk(fn))
+			require.Len(t, fn.FnTable, 1)
+			assert.Equal(t, tc.arity, fn.FnTable[0].Arity)
+			assert.Equal(t, tc.hasNamedVararg, fn.FnTable[0].HasNamedVararg)
+		})
+	}
+}
+
+func TestNamedVarargMustBeLast(t *testing.T) {
+	t.Parallel()
+
+	p := &Parser{
+		rootfn: newRootFn(),
+		lex:    newLexer("test", bytes.NewBufferString(`local function f(...rest, a) end`)),
+		config: conf.New(),
+	}
+	fn := NewFnProto("test", "main", p.rootfn, []*Local{}, LineInfo{})
+	require.Error(t, p.chunk(fn))
 }
 
 func TestParserReferences(t *testing.T) {
@@ -746,8 +854,6 @@ func TestExplistWantExcess(t *testing.T) {
 				"main",
 				p.rootfn,
 				[]*Local{},
-				false,
-				&types.Function{Params: []types.NamedPair{}, Return: []types.Definition{types.Any}},
 				LineInfo{},
 			)
 

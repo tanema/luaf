@@ -575,4 +575,34 @@ function callTests.testMissingReturnsAreNil()
   t.assert.Nil(c)
 end
 
+function callTests.testParenthesizedReturnTruncates()
+  local function noret() end
+  local function two() return 1, 2 end
+  local function call() return (two()) end
+  local function callEmpty() return (noret()) end
+  local function trailing() return 0, (two()) end
+  local function varargs(...) return (...) end
+
+  t.assert.Eq(1, select("#", call()))
+  t.assert.Eq(1, call())
+  t.assert.Eq(1, select("#", callEmpty()))
+  t.assert.Nil(callEmpty())
+  t.assert.Eq(2, select("#", trailing()))
+  t.assert.Eq(1, select("#", varargs(1, 2, 3)))
+  t.assert.Eq(1, varargs(1, 2, 3))
+  t.assert.Eq(1, select("#", varargs()))
+end
+
+function callTests.testParenthesizedArgTruncates()
+  local function three() return 1, 2, 3 end
+  local function count(...) return select("#", ...) end
+  local function passVarargs(...) return count((...)) end
+
+  t.assert.Eq(1, count((three())))
+  t.assert.Eq(2, count(0, (three())))
+  t.assert.Eq(4, count(0, three()))
+  t.assert.Eq(1, passVarargs(1, 2, 3))
+  t.assert.Eq(1, passVarargs())
+end
+
 return callTests

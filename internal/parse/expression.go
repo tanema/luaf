@@ -35,6 +35,12 @@ type (
 		LineInfo
 		val bool
 	}
+	exTernary struct {
+		LineInfo
+		question expression
+		onTrue   expression
+		onFalse  expression
+	}
 	exClosure struct {
 		LineInfo
 		fnproto *FnProto
@@ -73,6 +79,7 @@ type (
 		args []expression
 		LineInfo
 		self        bool
+		safe        bool
 		tail        bool
 		paren       bool
 		nargs, nret uint8
@@ -96,15 +103,8 @@ func newCallExpr(fn expression, args []expression, self bool, li LineInfo) *exCa
 	if self {
 		nargs++
 	}
-	if len(args) > 0 {
-		switch arg := args[len(args)-1].(type) {
-		case *exCall:
-			nargs = 0
-			arg.nret = 0 // all out
-		case *exVarArgs:
-			nargs = 0
-			arg.want = 0 // var args all out
-		}
+	if len(args) > 0 && setAllOut(args[len(args)-1]) {
+		nargs = 0
 	}
 	return &exCall{
 		fn:       fn,
@@ -116,12 +116,28 @@ func newCallExpr(fn expression, args []expression, self bool, li LineInfo) *exCa
 	}
 }
 
-func newInfixExpr(op *token, left, right expression) expression {
+func newInfixExpr(kind tokenType, left, right expression, li LineInfo) expression {
 	return constFold(&exInfixOp{
-		operand:  op.Kind,
+		operand:  kind,
 		exprs:    []expression{left, right},
-		LineInfo: op.LineInfo,
+		LineInfo: li,
 	})
+}
+
+func setAllOut(ex expression) bool {
+	switch expr := ex.(type) {
+	case *exCall:
+		if !expr.paren {
+			expr.nret = 0
+			return true
+		}
+	case *exVarArgs:
+		if !expr.paren {
+			expr.want = 0
+			return true
+		}
+	}
+	return false
 }
 
 func (ex *exString) discharge(p *Parser, fn *FnProto, dst uint8) error {
@@ -162,6 +178,26 @@ func (ex *exNil) discharge(_ *Parser, fn *FnProto, dst uint8) error {
 
 func (ex *exNil) inferType() types.Definition { return types.Nil }
 
+func (ex *exTernary) discharge(p *Parser, fn *FnProto, dst uint8) error {
+	if err := ex.question.discharge(p, fn, dst); err != nil {
+		return err
+	}
+	fn.code(bytecode.IAB(bytecode.TEST, dst, 0), ex.LineInfo)
+	falseJmp := fn.code(bytecode.Jump(0), ex.LineInfo)
+	if err := ex.onTrue.discharge(p, fn, dst); err != nil {
+		return err
+	}
+	trueJmp := fn.code(bytecode.Jump(0), ex.LineInfo)
+	patchJumpToHere(fn, falseJmp)
+	if err := ex.onFalse.discharge(p, fn, dst); err != nil {
+		return err
+	}
+	patchJumpToHere(fn, trueJmp)
+	return nil
+}
+
+func (ex *exTernary) inferType() types.Definition { return types.Any }
+
 func (ex *exClosure) discharge(_ *Parser, fn *FnProto, dst uint8) error {
 	fn.code(bytecode.IABx(bytecode.CLOSURE, dst, ex.fn), ex.LineInfo)
 	return nil
@@ -171,13 +207,18 @@ func (ex *exClosure) inferType() types.Definition { return ex.fnproto.defn }
 
 func (ex *exCall) discharge(p *Parser, fn *FnProto, dst uint8) error {
 	offset := uint8(1)
+	safe := ex.safe
+	skipJumps := []int{}
 	if ex.self {
 		index, isIndex := ex.fn.(*exIndex)
 		if !isIndex {
 			panic("found non index on self fn call expression")
-		}
-		if err := index.table.discharge(p, fn, dst); err != nil {
+		} else if err := index.table.discharge(p, fn, dst); err != nil {
 			return err
+		}
+		if index.safe {
+			safe = true
+			skipJumps = append(skipJumps, codeJumpIfNil(fn, dst, dst+1, index.LineInfo))
 		}
 		kaddr, err := fn.addConst(p, index.key.(*exString).val)
 		if err != nil {
@@ -195,6 +236,9 @@ func (ex *exCall) discharge(p *Parser, fn *FnProto, dst uint8) error {
 	} else if err := ex.fn.discharge(p, fn, dst); err != nil {
 		return err
 	}
+	if ex.safe {
+		skipJumps = append(skipJumps, codeJumpIfNil(fn, dst, dst+offset, ex.LineInfo))
+	}
 	for i, arg := range ex.args {
 		if int(dst)+int(offset)+i >= int(p.config.MaxRegs) {
 			return errors.New("too many registers")
@@ -203,10 +247,13 @@ func (ex *exCall) discharge(p *Parser, fn *FnProto, dst uint8) error {
 			return err
 		}
 	}
+	for _, ijmp := range skipJumps {
+		patchJumpToHere(fn, ijmp)
+	}
 	if ex.tail {
-		fn.code(bytecode.IAB(bytecode.TAILCALL, dst, ex.nargs), ex.LineInfo)
+		fn.code(bytecode.IABC(bytecode.TAILCALL, dst, ex.nargs, 0, safe), ex.LineInfo)
 	} else {
-		fn.code(bytecode.IABC(bytecode.CALL, dst, ex.nargs, ex.nret, false), ex.LineInfo)
+		fn.code(bytecode.IABC(bytecode.CALL, dst, ex.nargs, ex.nret, safe), ex.LineInfo)
 	}
 	return nil
 }
@@ -315,23 +362,15 @@ func (ex *exTable) discharge(p *Parser, fn *FnProto, dst uint8) error {
 		}
 
 		lastExpr := ex.array[len(ex.array)-1]
-		switch expr := lastExpr.(type) {
-		case *exCall:
-			expr.nret = 0
-		case *exVarArgs:
-			expr.want = 0
-		}
+		allOut := setAllOut(lastExpr)
 		if err := lastExpr.discharge(p, fn, dst+1+uint8(numOut)); err != nil {
 			return err
 		}
 		numOut++
-		switch lastExpr.(type) {
-		case *exCall, *exVarArgs:
+		if allOut {
 			fn.code(bytecode.IvABC(bytecode.SETLIST, dst, 0, uint16(tableIndex), false), ex.LineInfo)
-		default:
-			if err := dischargeValues(); err != nil {
-				return err
-			}
+		} else if err := dischargeValues(); err != nil {
+			return err
 		}
 	}
 
@@ -364,11 +403,11 @@ func (ex *exTable) inferType() types.Definition {
 }
 
 func (ex *exIndex) discharge(p *Parser, fn *FnProto, dst uint8) error {
-	ikey, keyIsConst, err := dischargeMaybeConst(p, fn, ex.key, dst+1)
-	if err != nil {
-		return err
-	}
-	if val, isVal := ex.table.(*exVariable); isVal {
+	if val, isVal := ex.table.(*exVariable); isVal && !ex.safe {
+		ikey, keyIsConst, err := dischargeMaybeConst(p, fn, ex.key, dst+1)
+		if err != nil {
+			return err
+		}
 		if val.local {
 			fn.code(bytecode.IABC(bytecode.GETTABLE, dst, val.address, ikey, keyIsConst), ex.LineInfo)
 		} else {
@@ -377,9 +416,32 @@ func (ex *exIndex) discharge(p *Parser, fn *FnProto, dst uint8) error {
 		return nil
 	}
 	// if the table is not a value, it is a value that will be colocated in the stack after discharging.
-	err = ex.table.discharge(p, fn, dst)
+	if err := ex.table.discharge(p, fn, dst); err != nil {
+		return err
+	}
+	ijmp := -1
+	if ex.safe {
+		ijmp = codeJumpIfNil(fn, dst, dst+1, ex.LineInfo)
+	}
+	ikey, keyIsConst, err := dischargeMaybeConst(p, fn, ex.key, dst+1)
+	if err != nil {
+		return err
+	}
 	fn.code(bytecode.IABC(bytecode.GETTABLE, dst, dst, ikey, keyIsConst), ex.LineInfo)
-	return err
+	if ex.safe {
+		patchJumpToHere(fn, ijmp)
+	}
+	return nil
+}
+
+func codeJumpIfNil(fn *FnProto, src, scratch uint8, linfo LineInfo) int {
+	fn.code(bytecode.IABx(bytecode.LOADNIL, scratch, 0), linfo)
+	fn.code(bytecode.IABC(bytecode.EQ, 1, src, scratch, false), linfo)
+	return fn.code(bytecode.Jump(0), linfo)
+}
+
+func patchJumpToHere(fn *FnProto, ijmp int) {
+	fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
 }
 
 func (ex *exIndex) inferType() types.Definition { return ex.typeDefn }
@@ -449,7 +511,7 @@ func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 		if err := ex.exprs[1].discharge(p, fn, dst); err != nil {
 			return err
 		}
-		fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
+		patchJumpToHere(fn, ijmp)
 	case tokenOr:
 		if err := ex.exprs[0].discharge(p, fn, dst); err != nil {
 			return err
@@ -459,18 +521,18 @@ func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 		if err := ex.exprs[1].discharge(p, fn, dst); err != nil {
 			return err
 		}
-		fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
+		patchJumpToHere(fn, ijmp)
 	case tokenNilCoalesce:
 		if err := ex.exprs[0].discharge(p, fn, dst); err != nil {
 			return err
 		}
-		fn.code(bytecode.IABx(bytecode.LOADNIL, dst+1, 1), ex.LineInfo)
+		fn.code(bytecode.IABx(bytecode.LOADNIL, dst+1, 0), ex.LineInfo)
 		fn.code(bytecode.IABC(bytecode.EQ, 0, dst, dst+1, false), ex.LineInfo)
 		ijmp := fn.code(bytecode.Jump(0), ex.LineInfo)
 		if err := ex.exprs[1].discharge(p, fn, dst); err != nil {
 			return err
 		}
-		fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
+		patchJumpToHere(fn, ijmp)
 	case tokenConcat:
 		for i, expr := range ex.exprs {
 			if err := expr.discharge(p, fn, dst+uint8(i)); err != nil {
@@ -574,6 +636,10 @@ func constFold(ex *exInfixOp) expression {
 	} else if ex.operand == tokenNilCoalesce {
 		if exIsNil(ex.exprs[0]) {
 			return ex.exprs[1]
+		} else if _, isBool := ex.exprs[0].(*exBool); isBool {
+			return ex.exprs[0]
+		} else if _, isConst := exIsConst(ex.exprs[0]); isConst {
+			return ex.exprs[0]
 		}
 		return ex
 	} else if exIsNum(ex.exprs[0]) && exIsNum(ex.exprs[1]) {

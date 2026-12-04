@@ -25,6 +25,7 @@ repl: ## run luaf repl
 all: test lint ## Run tests and linting
 
 test: ## Run all tests
+	@rm -rf ./tmp/coverage ## sometimes changes break our coverage reports
 	@mkdir -p ./tmp/coverage/unit
 	@echo "══ Go Test ══════════════════════════════════════════════════════════════════════════"
 	@go test -cover ./... -args -test.gocoverdir="${PWD}/tmp/coverage/unit"

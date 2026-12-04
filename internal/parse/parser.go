@@ -35,6 +35,7 @@ type (
 		config         conf.Config
 		syntaxLevel    int
 		references     []Reference
+		inTernaryTrue  bool
 	}
 )
 
@@ -387,7 +388,7 @@ func (p *Parser) stat(fn *FnProto) error {
 			return err
 		} else if tk, err := p.peek(); err != nil {
 			return err
-		} else if tk.Kind == tokenAssign || tk.Kind == tokenComma {
+		} else if tk.Kind == tokenAssign || tk.Kind == tokenCompoundAssignment || tk.Kind == tokenComma {
 			return p.assignment(fn, expr)
 		}
 		return p.parseErr(tk, fmt.Errorf("unexpected expression %v", reflect.TypeOf(expr)))
@@ -628,7 +629,7 @@ func (p *Parser) localstat(fn *FnProto, isConst bool) error {
 	return p.localassign(fn, tk, isConst)
 }
 
-// localfunc -> FUNCTION NAME funcbody.
+// localfunc -> FUNCTION NAME parlist funcbody.
 func (p *Parser) localfunc(fn *FnProto, isConst bool) error {
 	tk := p.mustnext(tokenFunction)
 	ifn := uint8(len(fn.Locals))
@@ -648,7 +649,13 @@ func (p *Parser) localfunc(fn *FnProto, isConst bool) error {
 	if p.documentation != nil {
 		p.documentation.AddLocalFunc(name.StringVal)
 	}
-	newFn, err := p.funcbody(fn, name.StringVal, false, name.LineInfo)
+
+	params, err := p.parlist(fn, tokenOpenParen, tokenCloseParen)
+	if err != nil {
+		return err
+	}
+
+	newFn, err := p.funcbody(fn, name.StringVal, params, name.LineInfo)
 	if err != nil {
 		return err
 	}
@@ -673,7 +680,17 @@ func (p *Parser) funcstat(fn *FnProto) error {
 	if p.documentation != nil {
 		p.documentation.AddFunc(fullname, hasSelf)
 	}
-	newFn, err := p.funcbody(fn, fullname, hasSelf, tk.LineInfo)
+
+	params, err := p.parlist(fn, tokenOpenParen, tokenCloseParen)
+	if err != nil {
+		return err
+	}
+	if hasSelf {
+		// TODO self will have a type def so use it instead of freeform
+		params = append([]*Local{{name: "self", typeDefn: types.NewTable()}}, params...)
+	}
+
+	newFn, err := p.funcbody(fn, fullname, params, tk.LineInfo)
 	if err != nil {
 		return err
 	}
@@ -704,31 +721,42 @@ func (p *Parser) assignTo(fn *FnProto, tk *token, dst expression, from uint8, va
 		}
 		return nil
 	case *exIndex:
-		if val, isVal := ex.table.(*exVariable); isVal {
-			ikey, err := p.discharge(fn, tk, ex.key)
-			if err != nil {
-				return err
-			}
-			if val.local {
-				fn.code(bytecode.IABC(bytecode.SETTABLE, val.address, ikey, from, false), ex.LineInfo)
-			} else {
-				fn.code(bytecode.IABC(bytecode.SETTABUP, val.address, ikey, from, false), ex.LineInfo)
-			}
-			return nil
-		}
-		itable, err := p.discharge(fn, tk, ex.table)
-		if err != nil {
-			return err
-		}
-		ikey, err := p.discharge(fn, tk, ex.key)
-		if err != nil {
-			return err
-		}
-		fn.code(bytecode.IABC(bytecode.SETTABLE, itable, ikey, from, false), ex.LineInfo)
-		return nil
+		return p.newIndex(fn, tk, ex, from)
 	default:
 		panic(fmt.Sprintf("unknown expression to assign to %T", dst))
 	}
+}
+
+func (p *Parser) newIndex(fn *FnProto, tk *token, dst *exIndex, from uint8) error {
+	if val, isVal := dst.table.(*exVariable); isVal && !dst.safe {
+		ikey, err := p.discharge(fn, tk, dst.key)
+		if err != nil {
+			return err
+		}
+		if val.local {
+			fn.code(bytecode.IABC(bytecode.SETTABLE, val.address, ikey, from, false), dst.LineInfo)
+		} else {
+			fn.code(bytecode.IABC(bytecode.SETTABUP, val.address, ikey, from, false), dst.LineInfo)
+		}
+		return nil
+	}
+	itable, err := p.discharge(fn, tk, dst.table)
+	if err != nil {
+		return err
+	}
+	ijmp := -1
+	if dst.safe {
+		ijmp = codeJumpIfNil(fn, itable, fn.stackPointer, dst.LineInfo)
+	}
+	ikey, err := p.discharge(fn, tk, dst.key)
+	if err != nil {
+		return err
+	}
+	fn.code(bytecode.IABC(bytecode.SETTABLE, itable, ikey, from, false), dst.LineInfo)
+	if dst.safe {
+		patchJumpToHere(fn, ijmp)
+	}
+	return nil
 }
 
 // fieldsel     -> ['.' | ':'] NAME.
@@ -783,41 +811,16 @@ func (p *Parser) funcname(fn *FnProto) (expression, bool, string, error) {
 	}
 }
 
-// funcbody -> parlist block END.
-func (p *Parser) funcbody(parentFn *FnProto, name string, hasSelf bool, linfo LineInfo) (*FnProto, error) {
+// funcbody -> block END.
+func (p *Parser) funcbody(parentFn *FnProto, name string, params []*Local, linfo LineInfo) (*FnProto, error) {
 	p.discardDoc()
-	params, paramPositions, varargs, err := p.parlist()
+
+	newFn := NewFnProto(p.filename, name, parentFn, params, linfo)
+	inTernaryTrue := p.inTernaryTrue
+	p.inTernaryTrue = false
+	err := p.block(newFn)
+	p.inTernaryTrue = inTernaryTrue
 	if err != nil {
-		return nil, err
-	}
-	if hasSelf {
-		// TODO self will have a type def so use it instead of freeform
-		params = append([]types.NamedPair{{Name: "self", Defn: types.NewTable()}}, params...)
-		paramPositions = append([]LineInfo{linfo}, paramPositions...)
-	}
-
-	defn := &types.Function{
-		Params: params,
-	}
-
-	ptk, err := p.peek()
-	if err != nil {
-		return nil, err
-	}
-	if ptk.Kind == tokenColon {
-		defn.Return, err = p.retlist(parentFn)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	localParams := make([]*Local, len(params))
-	for i, prm := range params {
-		localParams[i] = &Local{name: prm.Name, typeDefn: types.Any, LineInfo: paramPositions[i]}
-	}
-
-	newFn := NewFnProto(p.filename, name, parentFn, localParams, varargs, defn, linfo)
-	if err := p.block(newFn); err != nil {
 		return nil, err
 	}
 	if err := newFn.finalize(p); err != nil {
@@ -827,37 +830,29 @@ func (p *Parser) funcbody(parentFn *FnProto, name string, hasSelf bool, linfo Li
 }
 
 // parlist -> '(' [ {NAME ','} (NAME | '...' | '...NAME') ] ')'.
-func (p *Parser) parlist() ([]types.NamedPair, []LineInfo, bool, error) {
-	if err := p.next(tokenOpenParen); err != nil {
-		return nil, nil, false, err
-	}
-	names := []types.NamedPair{}
-	positions := []LineInfo{}
+func (p *Parser) parlist(fn *FnProto, openTk, closeTk tokenType) ([]*Local, error) {
+	p.mustnext(openTk)
+	names := []*Local{}
 	ptk, err := p.peek()
 	if err != nil {
-		return nil, nil, false, err
-	} else if ptk.Kind == tokenCloseParen {
-		return names, positions, false, p.next(tokenCloseParen)
+		return nil, err
+	} else if ptk.Kind == closeTk {
+		return names, p.next(closeTk)
 	}
 	ptk, err = p.peek()
 	if err != nil {
-		return nil, nil, false, err
+		return nil, err
 	}
 	for ptk.Kind == tokenIdentifier {
 		name, err := p.consumeToken(tokenIdentifier)
 		if err != nil {
-			return nil, nil, false, err
-		}
-		defn := types.NamedPair{
-			Name: name.StringVal,
-			Defn: types.Any,
+			return nil, err
 		}
 
-		names = append(names, defn)
-		positions = append(positions, name.LineInfo)
+		names = append(names, &Local{name: name.StringVal, typeDefn: types.Any, LineInfo: name.LineInfo})
 		ptk, err = p.peek()
 		if err != nil {
-			return nil, nil, false, err
+			return nil, err
 		} else if ptk.Kind != tokenComma {
 			break
 		}
@@ -865,19 +860,41 @@ func (p *Parser) parlist() ([]types.NamedPair, []LineInfo, bool, error) {
 
 		ptk, err = p.peek()
 		if err != nil {
-			return nil, nil, false, err
+			return nil, err
 		}
 	}
 
-	varargs := false
 	ptk, err = p.peek()
 	if err != nil {
-		return nil, nil, false, err
+		return nil, err
 	} else if ptk.Kind == tokenDots {
 		p.mustnext(tokenDots)
-		varargs = true
+		ptk, err = p.peek()
+		if err != nil {
+			return nil, err
+		}
+		if ptk.Kind == tokenIdentifier {
+			p.mustnext(tokenIdentifier)
+			names = append(names, &Local{name: ptk.StringVal, typeDefn: types.AnyTable, vararg: true, LineInfo: ptk.LineInfo})
+		}
 	}
-	return names, positions, varargs, p.next(tokenCloseParen)
+
+	if err = p.next(closeTk); err != nil {
+		return nil, err
+	}
+
+	ptk, err = p.peek()
+	if err != nil {
+		return nil, err
+	}
+	if ptk.Kind == tokenColon {
+		// TODO add definitions to FN
+		if _, err = p.retlist(fn); err != nil {
+			return nil, err
+		}
+	}
+
+	return names, nil
 }
 
 // retlist ":" '(' [ {NAME ','} (NAME | '...') ] ')'.
@@ -927,42 +944,55 @@ func (p *Parser) retstat(fn *FnProto) error {
 	if err != nil {
 		return err
 	}
+	if err := p.returnExprs(fn, tk, exprs, sp0); err != nil {
+		return err
+	}
+	// consume any comments after the return because the parse is pretty strict about
+	// the return being the end of the block, but comments should be allowed
+	return p.skipComments()
+}
+
+func (p *Parser) returnExprs(fn *FnProto, tk *token, exprs []expression, sp0 uint8) error {
 	lastExpr, err := p.dischargeAllButLast(fn, tk, exprs)
 	if err != nil {
 		return err
 	}
 	switch expr := lastExpr.(type) {
 	case *exCall:
+		if expr.paren {
+			break
+		}
 		if len(exprs) == 1 { // only fn call so true tail call
 			expr.tail = true
-			if _, err := p.dischargeTo(fn, tk, expr, sp0); err != nil {
-				return err
-			}
-		} else { // more variables than just the fn so return all
-			expr.nret = 0 // all out
-			if _, err := p.discharge(fn, tk, expr); err != nil {
-				return err
-			}
-			p.code(fn, bytecode.Return(sp0, -1))
+			_, err := p.dischargeTo(fn, tk, expr, sp0)
+			return err
 		}
+		// more variables than just the fn so return all
+		expr.nret = 0 // all out
+		if _, err := p.discharge(fn, tk, expr); err != nil {
+			return err
+		}
+		p.code(fn, bytecode.Return(sp0, -1))
+		return nil
 	case *exVarArgs:
+		if expr.paren {
+			break
+		}
 		expr.want = 0 // all out
 		if _, err := p.discharge(fn, tk, expr); err != nil {
 			return err
 		}
 		p.code(fn, bytecode.Return(sp0, -1))
-	default:
-		if len(exprs) > p.config.MaxResults {
-			return p.parseErr(tk, errors.New("too many returns"))
-		}
-		if _, err := p.discharge(fn, tk, expr); err != nil {
-			return err
-		}
-		p.code(fn, bytecode.Return(sp0, int8(len(exprs))))
+		return nil
 	}
-	// consume any comments after the return because the parse is pretty strict about
-	// the return being the end of the block, but comments should be allowed
-	return p.skipComments()
+	if len(exprs) > p.config.MaxResults {
+		return p.parseErr(tk, errors.New("too many returns"))
+	}
+	if _, err := p.discharge(fn, tk, lastExpr); err != nil {
+		return err
+	}
+	p.code(fn, bytecode.Return(sp0, int8(len(exprs))))
+	return nil
 }
 
 func (p *Parser) skipComments() error {
@@ -1211,7 +1241,7 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 		return err
 	}
 
-	fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
+	patchJumpToHere(fn, ijmp)
 	fn.code(bytecode.IAsBx(bytecode.TFORCALL, sp0, int16(len(nameToks))), iterTk.LineInfo)
 	fn.code(bytecode.IABx(bytecode.TFORLOOP, sp0+1, uint16(len(fn.ByteCodes)-ijmp)), iterTk.LineInfo)
 	p.patchBreaksToHere(fn)
@@ -1689,7 +1719,7 @@ func (p *Parser) explistWant(fn *FnProto, want int) ([]expression, []expression,
 				expr.want = uint8(diff) + 2
 			}
 		default:
-			exprs = append(exprs, &exNil{num: uint16(diff)})
+			exprs = append(exprs, &exNil{num: uint16(diff - 1)})
 		}
 	}
 	return exprs, nil, nil
@@ -1764,7 +1794,6 @@ func exprPath(expr expression) string {
 
 // assignment -> suffixedexp { ',' suffixedexp } '=' explist.
 func (p *Parser) assignment(fn *FnProto, first expression) error {
-	sp0 := fn.stackPointer
 	names := []expression{first}
 	for {
 		ptk, err := p.peek()
@@ -1783,7 +1812,7 @@ func (p *Parser) assignment(fn *FnProto, first expression) error {
 		}
 		names = append(names, expr)
 	}
-	tk, err := p.consumeToken(tokenAssign)
+	tk, err := p.consumeToken(tokenAssign, tokenCompoundAssignment)
 	if err != nil {
 		return err
 	}
@@ -1794,15 +1823,39 @@ func (p *Parser) assignment(fn *FnProto, first expression) error {
 		}
 		p.documentation.AddVar(name)
 	}
-	exprs, excess, err := p.explistWant(fn, len(names))
+	isCompoundAssign := tk.Kind == tokenCompoundAssignment
+	for _, name := range names {
+		if idx, ok := name.(*exIndex); ok && (isCompoundAssign || idx.safe) {
+			// operations like t[age] += 1 will normally be expanded to t[age] = t[age] + 1
+			// which causes a double index, along with all the extra bytecodes to
+			// setup the table and key, so in these cases we hoist it so the index
+			// only happens once.
+			if err = p.hoistIndexOperands(fn, idx); err != nil {
+				return err
+			}
+		}
+	}
+	base := fn.stackPointer
+	exprs, excess, err := p.assignmentValues(fn, tk, len(names))
 	if err != nil {
 		return err
 	}
 	for i, expr := range exprs {
-		if _, err := p.dischargeTo(fn, tk, expr, sp0+uint8(i)); err != nil {
+		ijmp := -1
+		if idx, isIndex := names[i].(*exIndex); isIndex && idx.safe {
+			ijmp = codeJumpIfNil(fn, idx.table.(*exVariable).address, base+uint8(i), idx.LineInfo)
+		}
+		if isCompoundAssign {
+			expr = newInfixExpr(tk.SubKind, names[i], expr, tk.LineInfo)
+		}
+		if _, err := p.dischargeTo(fn, tk, expr, base+uint8(i)); err != nil {
 			return err
 		}
+		if ijmp >= 0 {
+			patchJumpToHere(fn, ijmp)
+		}
 	}
+	fn.stackPointer = base + uint8(len(names))
 	if err := p.dischargeDiscard(fn, tk, excess); err != nil {
 		return err
 	}
@@ -1810,7 +1863,7 @@ func (p *Parser) assignment(fn *FnProto, first expression) error {
 	// registers. This prevents conflicts when a variable appearing as a table or
 	// key in one target is reassigned by an earlier target in the same statement.
 	// Lua semantics require all LHS targets to be resolved before any assignment.
-	if len(names) > 1 {
+	if len(names) > 1 && !isCompoundAssign {
 		for _, name := range names {
 			idx, ok := name.(*exIndex)
 			if !ok {
@@ -1839,17 +1892,81 @@ func (p *Parser) assignment(fn *FnProto, first expression) error {
 		if i < len(exprs) {
 			val = exprs[i]
 		}
-		if err := p.assignTo(fn, tk, name, sp0+uint8(i), val); err != nil {
+		if err := p.assignTo(fn, tk, name, base+uint8(i), val); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (p *Parser) expression(fn *FnProto) (expression, error) {
-	return p.expr(fn, 0)
+func (p *Parser) assignmentValues(fn *FnProto, tk *token, want int) ([]expression, []expression, error) {
+	if tk.Kind != tokenCompoundAssignment {
+		return p.explistWant(fn, want)
+	}
+	exprs, err := p.explist(fn)
+	if err != nil {
+		return nil, nil, err
+	} else if len(exprs) < want {
+		return nil, nil, p.parseErr(tk, errors.New("compound assignment needs one value per target"))
+	}
+	return exprs[:want], exprs[want:], nil
 }
 
+func (p *Parser) hoistIndexOperands(fn *FnProto, idx *exIndex) error {
+	table, err := p.hoistToRegister(fn, idx.table, idx.LineInfo)
+	if err != nil {
+		return err
+	}
+	idx.table = table
+	if _, isConst := exIsConst(idx.key); isConst {
+		return nil
+	}
+	ijmp := -1
+	if idx.safe {
+		ijmp = codeJumpIfNil(fn, table.address, fn.stackPointer, idx.LineInfo)
+	}
+	key, err := p.hoistToRegister(fn, idx.key, idx.LineInfo)
+	if err != nil {
+		return err
+	}
+	if ijmp >= 0 {
+		patchJumpToHere(fn, ijmp)
+	}
+	idx.key = key
+	return nil
+}
+
+func (p *Parser) hoistToRegister(fn *FnProto, expr expression, li LineInfo) (*exVariable, error) {
+	tmp := fn.stackPointer
+	if err := expr.discharge(p, fn, tmp); err != nil {
+		return nil, err
+	}
+	fn.stackPointer = tmp + 1
+	return &exVariable{local: true, address: tmp, LineInfo: li}, nil
+}
+
+func (p *Parser) expression(fn *FnProto) (expression, error) {
+	inTernaryTrue := p.inTernaryTrue
+	p.inTernaryTrue = false
+	defer func() { p.inTernaryTrue = inTernaryTrue }()
+	return p.condexpr(fn)
+}
+
+// condexpr -> expr ['?' condexpr ':' condexpr].
+func (p *Parser) condexpr(fn *FnProto) (expression, error) {
+	expr, err := p.expr(fn, 0)
+	if err != nil {
+		return nil, err
+	}
+	if op, err := p.peek(); err != nil {
+		return nil, err
+	} else if op.Kind == tokenQuestion {
+		return p.ternary(fn, expr)
+	}
+	return expr, nil
+}
+
+// !!!! expr should never be called outside of itself and expression() !!!
 // where 'binop' is any binary operator with a priority higher than 'limit'.
 func (p *Parser) expr(fn *FnProto, limit int) (expression, error) {
 	if err := p.enterLevel(); err != nil {
@@ -1873,19 +1990,45 @@ func (p *Parser) expr(fn *FnProto, limit int) (expression, error) {
 	if err != nil {
 		return nil, err
 	}
+	if op.Kind == tokenQuestion {
+		return desc, nil
+	}
 	for op.isBinary() && binaryPrecedence[op.Kind][0] > limit {
 		p.mustnext(op.Kind)
 		rdesc, err := p.expr(fn, binaryPrecedence[op.Kind][1])
 		if err != nil {
 			return nil, err
 		}
-		desc = newInfixExpr(op, desc, rdesc)
+		desc = newInfixExpr(op.Kind, desc, rdesc, op.LineInfo)
 		op, err = p.peek()
 		if err != nil {
 			return nil, err
 		}
 	}
 	return desc, nil
+}
+
+func (p *Parser) ternary(fn *FnProto, question expression) (expression, error) {
+	tk := p.mustnext(tokenQuestion)
+	inTernaryTrue := p.inTernaryTrue
+	p.inTernaryTrue = true
+	onTrue, err := p.condexpr(fn)
+	p.inTernaryTrue = inTernaryTrue
+	if err != nil {
+		return nil, err
+	} else if err := p.next(tokenColon); err != nil {
+		return nil, err
+	}
+	onFalse, err := p.condexpr(fn)
+	if err != nil {
+		return nil, err
+	}
+	return &exTernary{
+		LineInfo: tk.LineInfo,
+		question: question,
+		onTrue:   onTrue,
+		onFalse:  onFalse,
+	}, nil
 }
 
 func (p *Parser) dischargeAllButLast(fn *FnProto, tk *token, exprs []expression) (expression, error) {
@@ -1943,12 +2086,29 @@ func (p *Parser) simpleexp(fn *FnProto) (expression, error) {
 		return p.constructor(fn)
 	case tokenFunction:
 		tk := p.mustnext(tokenFunction)
-		newFn, err := p.funcbody(fn, "", false, tk.LineInfo)
+		params, err := p.parlist(fn, tokenOpenParen, tokenCloseParen)
+		if err != nil {
+			return nil, err
+		}
+		newFn, err := p.funcbody(fn, "", params, tk.LineInfo)
 		return &exClosure{
 			fn:       fn.addFn(newFn),
 			fnproto:  newFn,
 			LineInfo: tk.LineInfo,
 		}, err
+	case tokenBitwiseOrUnion, tokenOr: // |ident| -> or || ->
+		return p.shortFuncStat(fn)
+	case tokenIdentifier: // ident ->
+		ident := p.mustnext(tokenIdentifier)
+		tk, err := p.peek()
+		if err != nil {
+			return nil, err
+		}
+		p.lex.back(ident)
+		if tk.Kind == tokenStabby {
+			return p.shortFuncStat(fn)
+		}
+		return p.suffixedexp(fn)
 	case tokenDots:
 		tk := p.mustnext(tokenDots)
 		return &exVarArgs{
@@ -1994,7 +2154,6 @@ func (p *Parser) primaryexp(fn *FnProto) (expression, error) {
 	}
 }
 
-// funccallstat -> suffixedexp funcargs.
 func (p *Parser) suffixedexp(fn *FnProto) (expression, error) {
 	sp0 := fn.stackPointer
 	expr, err := p.primaryexp(fn)
@@ -2020,14 +2179,39 @@ func (p *Parser) suffixedexp(fn *FnProto) (expression, error) {
 				LineInfo: key.LineInfo,
 			}
 		case tokenSafeNavigation:
-			p.mustnext(tokenPeriod)
-			key, err := p.consumeToken(tokenIdentifier)
+			p.mustnext(tokenSafeNavigation)
+			if ntk, err := p.peek(); err != nil {
+				return nil, err
+			} else if ntk.Kind == tokenColon {
+				if expr, err = p.methodcall(fn, expr, true); err != nil {
+					return nil, err
+				}
+				continue
+			} else if ntk.Kind == tokenOpenParen {
+				args, err := p.funcargs(fn)
+				if err != nil {
+					return nil, err
+				}
+				call := newCallExpr(expr, args, false, ntk.LineInfo)
+				call.safe = true
+				expr = call
+				continue
+			}
+			key, err := p.consumeToken(tokenIdentifier, tokenOpenBracket)
 			if err != nil {
 				return nil, err
 			}
+			var keyExpr expression = &exString{val: key.StringVal, LineInfo: key.LineInfo}
+			if key.Kind == tokenOpenBracket {
+				if keyExpr, err = p.expression(fn); err != nil {
+					return nil, err
+				} else if err := p.next(tokenCloseBracket); err != nil {
+					return nil, err
+				}
+			}
 			expr = &exIndex{
 				table:    expr,
-				key:      &exString{val: key.StringVal, LineInfo: key.LineInfo},
+				key:      keyExpr,
 				safe:     true,
 				typeDefn: types.Any,
 				LineInfo: key.LineInfo,
@@ -2047,22 +2231,13 @@ func (p *Parser) suffixedexp(fn *FnProto) (expression, error) {
 				LineInfo: tk.LineInfo,
 			}
 		case tokenColon:
-			p.mustnext(tokenColon)
-			key, err := p.consumeToken(tokenIdentifier)
-			if err != nil {
+			if p.inTernaryTrue {
+				fn.stackPointer = sp0
+				return expr, nil
+			}
+			if expr, err = p.methodcall(fn, expr, false); err != nil {
 				return nil, err
 			}
-			args, err := p.funcargs(fn)
-			if err != nil {
-				return nil, err
-			}
-			fn := &exIndex{
-				table:    expr,
-				key:      &exString{val: key.StringVal, LineInfo: key.LineInfo},
-				typeDefn: &types.Function{},
-				LineInfo: key.LineInfo,
-			}
-			expr = newCallExpr(fn, args, true, key.LineInfo)
 		case tokenOpenParen, tokenString, tokenOpenCurly:
 			tk, err := p.peek()
 			if err != nil {
@@ -2078,6 +2253,93 @@ func (p *Parser) suffixedexp(fn *FnProto) (expression, error) {
 			return expr, nil
 		}
 	}
+}
+
+func (p *Parser) shortFuncStat(fn *FnProto) (expression, error) {
+	fnName := "anonymous"
+
+	tk, err := p.peek()
+	if err != nil {
+		return nil, err
+	}
+
+	params := []*Local{}
+	switch tk.Kind {
+	case tokenOr:
+		p.mustnext(tokenOr)
+	case tokenBitwiseOrUnion:
+		params, err = p.parlist(fn, tokenBitwiseOrUnion, tokenBitwiseOrUnion)
+		if err != nil {
+			return nil, err
+		}
+	case tokenIdentifier:
+		if err = p.next(tokenIdentifier); err != nil {
+			return nil, err
+		}
+		params = []*Local{{name: tk.StringVal, typeDefn: types.Any, LineInfo: tk.LineInfo}}
+	}
+
+	stabby, err := p.consumeToken(tokenStabby)
+	if err != nil {
+		return nil, err
+	}
+
+	ptk, err := p.peek()
+	if err != nil {
+		return nil, err
+	}
+
+	var newFn *FnProto
+	if ptk.Kind == tokenDo {
+		p.mustnext(tokenDo)
+		newFn, err = p.funcbody(fn, fnName, params, ptk.LineInfo)
+	} else {
+		newFn = NewFnProto(p.filename, fnName, fn, params, stabby.LineInfo)
+		sp0 := newFn.stackPointer
+		expr, err := p.expression(newFn)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.returnExprs(newFn, stabby, []expression{expr}, sp0); err != nil {
+			return nil, err
+		}
+	}
+
+	return &exClosure{
+		fn:       fn.addFn(newFn),
+		fnproto:  newFn,
+		LineInfo: stabby.LineInfo,
+	}, err
+}
+
+// methodcall -> ':' NAME ['?.'] funcargs.
+func (p *Parser) methodcall(fn *FnProto, obj expression, safeSelf bool) (expression, error) {
+	p.mustnext(tokenColon)
+	key, err := p.consumeToken(tokenIdentifier)
+	if err != nil {
+		return nil, err
+	}
+	safeCall := false
+	if ptk, err := p.peek(); err != nil {
+		return nil, err
+	} else if ptk.Kind == tokenSafeNavigation {
+		p.mustnext(tokenSafeNavigation)
+		safeCall = true
+	}
+	args, err := p.funcargs(fn)
+	if err != nil {
+		return nil, err
+	}
+	method := &exIndex{
+		table:    obj,
+		key:      &exString{val: key.StringVal, LineInfo: key.LineInfo},
+		safe:     safeSelf,
+		typeDefn: &types.Function{},
+		LineInfo: key.LineInfo,
+	}
+	call := newCallExpr(method, args, true, key.LineInfo)
+	call.safe = safeCall
+	return call, nil
 }
 
 // name is a reference to a variable that need resolution to have meaning.
@@ -2207,7 +2469,7 @@ func (p *Parser) constructor(fn *FnProto) (expression, error) {
 			}
 			if ptk.Kind == tokenAssign {
 				p.mustnext(tokenAssign)
-				val, err := p.expr(fn, 0)
+				val, err := p.expression(fn)
 				if err != nil {
 					return nil, err
 				}
@@ -2215,7 +2477,7 @@ func (p *Parser) constructor(fn *FnProto) (expression, error) {
 				expr.vals = append(expr.vals, val)
 			} else {
 				p.lex.back(tk)
-				val, err := p.expr(fn, 0)
+				val, err := p.expression(fn)
 				if err != nil {
 					return nil, err
 				}
@@ -2223,7 +2485,7 @@ func (p *Parser) constructor(fn *FnProto) (expression, error) {
 			}
 		case tokenOpenBracket:
 			p.mustnext(tokenOpenBracket)
-			key, err := p.expr(fn, 0)
+			key, err := p.expression(fn)
 			if err != nil {
 				return nil, err
 			} else if err := p.next(tokenCloseBracket); err != nil {
@@ -2231,14 +2493,14 @@ func (p *Parser) constructor(fn *FnProto) (expression, error) {
 			} else if err := p.next(tokenAssign); err != nil {
 				return nil, err
 			}
-			val, err := p.expr(fn, 0)
+			val, err := p.expression(fn)
 			if err != nil {
 				return nil, err
 			}
 			expr.keys = append(expr.keys, key)
 			expr.vals = append(expr.vals, val)
 		default:
-			val, err := p.expr(fn, 0)
+			val, err := p.expression(fn)
 			if err != nil {
 				return nil, err
 			}

@@ -128,16 +128,19 @@ func runRootCmd(fs *pflag.FlagSet, args []string) error {
 		return err
 	}
 
-	if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+	stat, _ := os.Stdin.Stat()
+	stdinIsTerminal := stat != nil && stat.Mode()&os.ModeCharDevice != 0
+
+	if execStat := mustFlag(fs.GetString("execute")); execStat != "" {
+		filename = "<string>"
+		src = strings.NewReader(execStat)
+	} else if useStdin(args, stdinIsTerminal) {
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			return err
 		}
 		filename = "<stdin>"
 		src = strings.NewReader(string(data))
-	} else if execStat := mustFlag(fs.GetString("execute")); execStat != "" {
-		filename = "<string>"
-		src = strings.NewReader(execStat)
 	} else if len(args) == 0 && !showVersion {
 		interactive = true
 		showVersion = true
@@ -188,6 +191,13 @@ func runRootCmd(fs *pflag.FlagSet, args []string) error {
 		return vm.Run("<builtin.repl>", "__LUAF__BuiltinSupport__.repl:run()")
 	}
 	return nil
+}
+
+func useStdin(args []string, stdinIsTerminal bool) bool {
+	if len(args) > 0 {
+		return args[0] == "-"
+	}
+	return !stdinIsTerminal
 }
 
 func systemConf() (conf.Config, error) {

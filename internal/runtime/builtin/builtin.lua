@@ -71,20 +71,44 @@ function pcall(f, ...)
   return xpcall(f, function(err) return err end, ...)
 end
 
+local function inspect(tbl, indent)
+  if type(tbl) ~= "table" then
+    print(tbl)
+    return
+  end
+
+  indent = indent or 0
+  local prefix = string.rep("  ", indent)
+  for k, v in pairs(tbl) do
+    if type(v) == "table" then
+      print(prefix .. tostring(k) .. ":")
+      inspect(v, indent + 1)
+    else
+      print(prefix .. tostring(k) .. ": " .. tostring(v))
+    end
+  end
+end
+
 local function builtinTestingRun()
   local t = require("test")
-
+  local suffix = "_test.lua"
   local dirPath = arg[0]
+
   if dirPath == nil then dirPath = "." end
 
-  local suffix = "_test.lua"
+  local info, err = io.stat(dirPath)
+  if err then error(dirPath .. "does not exist: " .. tostring(err)) end
 
-  local walkErr = io.walk(dirPath, function(path, info)
-    if not info.dir and info.name:sub(-#suffix) == suffix then t.suite(path) end
-  end)
-  if walkErr ~= nil then
-    print(walkErr)
-    os.exit(1)
+  if not info.dir then
+    t.suite(dirPath)
+  else
+    local walkErr = io.walk(dirPath, function(path, info)
+      if not info.dir and info.name:sub(-#suffix) == suffix then t.suite(path) end
+    end)
+    if walkErr ~= nil then
+      print(walkErr)
+      os.exit(1)
+    end
   end
 
   t.run({ verbose = _G["verbose"] })
@@ -143,4 +167,5 @@ function debug.debug() repl:run("lua_debug>", "cont") end
 __LUAF__BuiltinSupport__ = {
   test = builtinTestingRun,
   repl = repl,
+  inspect = inspect,
 }

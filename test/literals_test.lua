@@ -264,4 +264,14 @@ function literalsTests.testMalformedNumber()
   t.assert.SyntaxError("1print()", "malformed number")
 end
 
+function literalsTests.testTableParenthesizedLastItemTruncates()
+  local function three() return 1, 2, 3 end
+  local function pack(...) return { (...) } end
+
+  t.assert.Eq(1, #{ (three()) })
+  t.assert.Eq(2, #{ 0, (three()) })
+  t.assert.Eq(4, #{ 0, three() })
+  t.assert.Eq(1, #pack(1, 2, 3))
+end
+
 return literalsTests

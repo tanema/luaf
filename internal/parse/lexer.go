@@ -144,6 +144,11 @@ func (lex *lexer) takeTokenVal(tk tokenType) (*token, error) {
 	return &token{Kind: tk, Line: lex.Line, Column: lex.Column - int64(len(tk))}, err
 }
 
+func (lex *lexer) takeCompound(tk tokenType) (*token, error) {
+	_, err := lex.next()
+	return &token{Kind: tokenCompoundAssignment, SubKind: tk, Line: lex.Line, Column: lex.Column - int64(len(tk))}, err
+}
+
 // allow for FIFO stack.
 func (lex *lexer) back(tk *token) {
 	lex.peeked = append(lex.peeked, tk)
@@ -188,7 +193,7 @@ func (lex *lexer) Next() (*token, error) {
 		case '-':
 			return lex.parseComment()
 		case '=':
-			return lex.takeTokenVal(tokenMinusAssign)
+			return lex.takeCompound(tokenMinus)
 		case '>':
 			return lex.takeTokenVal(tokenStabby)
 		default:
@@ -216,7 +221,7 @@ func (lex *lexer) Next() (*token, error) {
 			if _, err := lex.next(); err != nil {
 				return nil, err
 			} else if nextPeek := lex.peek(); nextPeek == '=' {
-				return lex.takeTokenVal(tokenShiftLeftAssign)
+				return lex.takeCompound(tokenShiftLeft)
 			}
 			return lex.tokenVal(tokenShiftLeft)
 		default:
@@ -230,7 +235,7 @@ func (lex *lexer) Next() (*token, error) {
 			if _, err := lex.next(); err != nil {
 				return nil, err
 			} else if nextPeek := lex.peek(); nextPeek == '=' {
-				return lex.takeTokenVal(tokenShiftRightAssign)
+				return lex.takeCompound(tokenShiftRight)
 			}
 			return lex.tokenVal(tokenShiftRight)
 		default:
@@ -248,7 +253,7 @@ func (lex *lexer) Next() (*token, error) {
 			} else if _, err = lex.next(); err != nil {
 				return nil, err
 			} else if nextPeek := lex.peek(); nextPeek == '=' {
-				return lex.takeTokenVal(tokenArithShiftRightAssign)
+				return lex.takeCompound(tokenArithShiftRight)
 			}
 			return lex.tokenVal(tokenArithShiftRight)
 		default:
@@ -273,7 +278,7 @@ func (lex *lexer) Next() (*token, error) {
 		case '/':
 			return lex.takeTokenVal(tokenFloorDivide)
 		case '=':
-			return lex.takeTokenVal(tokenDivideAssign)
+			return lex.takeCompound(tokenDivide)
 		default:
 			return lex.tokenVal(tokenDivide)
 		}
@@ -288,7 +293,7 @@ func (lex *lexer) Next() (*token, error) {
 			case '.':
 				return lex.takeTokenVal(tokenDots)
 			case '=':
-				return lex.takeTokenVal(tokenConcatAssign)
+				return lex.takeCompound(tokenConcat)
 			default:
 				return lex.tokenVal(tokenConcat)
 			}
@@ -296,17 +301,17 @@ func (lex *lexer) Next() (*token, error) {
 		return lex.tokenVal(tokenPeriod)
 	case '+':
 		if peekCh == '=' {
-			return lex.takeTokenVal(tokenAddAssign)
+			return lex.takeCompound(tokenAdd)
 		}
 		return lex.tokenVal(tokenAdd)
 	case '*':
 		if peekCh == '=' {
-			return lex.takeTokenVal(tokenMultiplyAssign)
+			return lex.takeCompound(tokenMultiply)
 		}
 		return lex.tokenVal(tokenMultiply)
 	case '%':
 		if peekCh == '=' {
-			return lex.takeTokenVal(tokenModuloAssign)
+			return lex.takeCompound(tokenModulo)
 		}
 		return lex.tokenVal(tokenModulo)
 	case '^':
@@ -316,7 +321,7 @@ func (lex *lexer) Next() (*token, error) {
 		case '&':
 			return lex.takeTokenVal(tokenAnd)
 		case '=':
-			return lex.takeTokenVal(tokenBitwiseAndAssign)
+			return lex.takeCompound(tokenBitwiseAnd)
 		default:
 			return lex.tokenVal(tokenBitwiseAnd)
 		}
@@ -325,7 +330,7 @@ func (lex *lexer) Next() (*token, error) {
 		case '|':
 			return lex.takeTokenVal(tokenOr)
 		case '=':
-			return lex.takeTokenVal(tokenBitwiseOrUnionAssign)
+			return lex.takeCompound(tokenBitwiseOrUnion)
 		default:
 			return lex.tokenVal(tokenBitwiseOrUnion)
 		}
