@@ -587,8 +587,9 @@ testFn()
 					bytecodes: []uint32{
 						bytecode.IAsBx(bytecode.LOADI, 0, 42),
 						bytecode.IABx(bytecode.CLOSURE, 1, 0),
-						bytecode.IABC(bytecode.CLOSE, 0, 0, 0, false),
 						bytecode.Return(1, 1),
+						bytecode.IABC(bytecode.CLOSE, 0, 0, 0, false),
+						bytecode.Return(0, 0),
 					},
 				}, fn.FnTable[0])
 				compareFn(t, TestFn{

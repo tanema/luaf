@@ -12,22 +12,11 @@ function gotoTests.testRepeatedLabel()
 end
 
 function gotoTests.testUndefinedLabel()
-  t.skip("not implemented")
-  -- TODO jumping scope
-  -- err: <goto l1> at line 1 jumps into the scope of local 'aa'
   t.assert.SyntaxError([[ goto l1; local aa ::l1:: ::l2:: print(3) ]], "local 'aa'")
 end
 
 function gotoTests.testJumpOverVarDef()
-  t.skip()
-  t.assert.Error(function()
-    do
-      local bb, cc
-      goto l1
-    end
-    local aa
-    ::l1::
-  end, "local 'aa'")
+  t.assert.SyntaxError([[ do local bb, cc; goto l1; end; local aa; ::l1:: print(3) ]], "local 'aa'")
 end
 
 function gotoTests.testJumpIntoBlock()
@@ -36,7 +25,6 @@ function gotoTests.testJumpIntoBlock()
 end
 
 function gotoTests.testJumpInsideRepeatWithVariables()
-  t.skip("not implemented")
   t.assert.SyntaxError(
     [[
    repeat
@@ -194,8 +182,6 @@ function gotoTests.testInfiniteLoops()
 end
 
 function gotoTests.testIfBlockOptimization()
-  t.skip("not implemented")
-
   local function testG(a)
     if a == 1 then
       goto l1

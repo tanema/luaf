@@ -81,4 +81,31 @@ function continueTests.testContinuePreservesPerIterationClosuresForIn()
   t.assert.Eq(fns[4](), 40)
 end
 
+function continueTests.testContinueInBodyEndingWithReturn()
+  local function run()
+    local fns = {}
+    for i = 1, 3 do
+      local v = i
+      fns[#fns + 1] = function() return v end
+      if i < 3 then continue end
+      return fns
+    end
+  end
+  local fns = run()
+  t.assert.Eq(#fns, 3)
+  t.assert.Eq(fns[1](), 1)
+  t.assert.Eq(fns[2](), 2)
+  t.assert.Eq(fns[3](), 3)
+end
+
+function continueTests.testContinueBeforeLocal()
+  local seen = {}
+  for i = 1, 3 do
+    if i == 2 then continue end
+    local v = i
+    seen[#seen + 1] = v
+  end
+  t.assert.Eq({ 1, 3 }, seen)
+end
+
 return continueTests

@@ -19,6 +19,11 @@ import (
 
 const _ENVName = "_ENV"
 
+const (
+	breakLabel    = string(tokenBreak)
+	continueLabel = string(tokenContinue)
+)
+
 type (
 	// Upindex captures an upvalue position for fetching them during runtime.
 	Upindex struct {
@@ -50,10 +55,12 @@ type (
 		locals uint8 // len(fn.Locals) when the label was defined
 	}
 	gotoEntry struct {
-		token *token
-		label string
-		pc    int
-		level int
+		token  *token
+		label  string
+		pc     int
+		level  int
+		locals uint8 // len(fn.Locals) when the goto was defined
+		close  bool  // the goto leaves a block with captured locals
 	}
 	// LineInfo is a shared struct that is used for tracking where the behviour
 	// originated from in the sourcecode.

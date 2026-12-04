@@ -24,18 +24,17 @@ type (
 	// Parser is the object that will parse a file an be able to return bytecode
 	// ready for the VM.
 	Parser struct {
-		rootfn         *FnProto
-		documentation  *ldoc.Documentation
-		lex            *lexer
-		filename       string
-		breakBlocks    [][]int
-		continueBlocks [][]int
-		localsScope    []uint8
-		lastTokenInfo  LineInfo
-		config         conf.Config
-		syntaxLevel    int
-		references     []Reference
-		inTernaryTrue  bool
+		rootfn        *FnProto
+		documentation *ldoc.Documentation
+		lex           *lexer
+		filename      string
+		loopDepth     int
+		localsScope   []uint8
+		lastTokenInfo LineInfo
+		config        conf.Config
+		syntaxLevel   int
+		references    []Reference
+		inTernaryTrue bool
 	}
 )
 
@@ -48,13 +47,11 @@ const (
 
 func newParser(filename string, src io.Reader, cfg conf.Config) *Parser {
 	return &Parser{
-		filename:       filename,
-		config:         cfg,
-		rootfn:         newRootFn(),
-		lex:            newLexer(filename, src),
-		breakBlocks:    [][]int{},
-		continueBlocks: [][]int{},
-		localsScope:    []uint8{},
+		filename:    filename,
+		config:      cfg,
+		rootfn:      newRootFn(),
+		lex:         newLexer(filename, src),
+		localsScope: []uint8{},
 	}
 }
 
@@ -193,8 +190,7 @@ func (p *Parser) mustnext(tt ...tokenType) *token {
 }
 
 func (p *Parser) beforeBreakableBlock(fn *FnProto) {
-	p.breakBlocks = append(p.breakBlocks, []int{})
-	p.continueBlocks = append(p.continueBlocks, []int{})
+	p.loopDepth++
 	p.beforeblock(fn)
 }
 
@@ -207,8 +203,7 @@ func (p *Parser) beforeblock(fn *FnProto) {
 // break patching so that TBC bytecodes come after the jump and upvalues are
 // still closed.
 func (p *Parser) afterBreakableBlock(fn *FnProto) {
-	p.breakBlocks = p.breakBlocks[:len(p.breakBlocks)-1]
-	p.continueBlocks = p.continueBlocks[:len(p.continueBlocks)-1]
+	p.loopDepth--
 	p.afterblock(fn)
 }
 
@@ -224,34 +219,31 @@ func (p *Parser) afterblock(fn *FnProto) {
 	}
 
 	if hasUpvalRef {
-		// insert close before the return if a return is already in there
-		if lastCode := fn.ByteCodes[len(fn.ByteCodes)-1]; bytecode.IsReturn(lastCode) {
-			fn.ByteCodes[len(fn.ByteCodes)-1] = bytecode.IAB(bytecode.CLOSE, from, 0)
-			fn.code(lastCode, p.lastTokenInfo)
-		} else {
-			fn.code(bytecode.IAB(bytecode.CLOSE, from, 0), p.lastTokenInfo)
-		}
+		fn.code(bytecode.IAB(bytecode.CLOSE, from, 0), p.lastTokenInfo)
 	}
 
 	fn.Locals = fn.Locals[:from:from]
 	fn.stackPointer = from
-	fn.labels = fn.labels[:len(fn.labels)-1]
-}
-
-func (p *Parser) patchBreaksToHere(fn *FnProto) {
-	breaks := p.breakBlocks[len(p.breakBlocks)-1]
-	endDst := len(fn.ByteCodes) - 1
-	for _, idx := range breaks {
-		fn.ByteCodes[idx] = bytecode.Jump(int32(endDst - idx))
+	level := len(fn.labels) - 1
+	fn.labels = fn.labels[:level]
+	for name, gotos := range fn.gotos {
+		for i := range gotos {
+			if gotos[i].level == level {
+				gotos[i].level--
+				gotos[i].locals = min(gotos[i].locals, from)
+				gotos[i].close = gotos[i].close || hasUpvalRef
+			}
+		}
+		fn.gotos[name] = gotos
 	}
 }
 
-func (p *Parser) patchContinuesToHere(fn *FnProto) {
-	continues := p.continueBlocks[len(p.continueBlocks)-1]
-	endDst := len(fn.ByteCodes) - 1
-	for _, idx := range continues {
-		fn.ByteCodes[idx] = bytecode.Jump(int32(endDst - idx))
-	}
+func (p *Parser) patchBreaksToHere(fn *FnProto) error {
+	return p.createLabel(fn, nil, breakLabel, len(fn.ByteCodes), uint8(len(fn.Locals)))
+}
+
+func (p *Parser) patchContinuesToHere(fn *FnProto) error {
+	return p.createLabel(fn, nil, continueLabel, len(fn.ByteCodes), p.localsScope[len(p.localsScope)-1])
 }
 
 func (p *Parser) closeIfCaptured(fn *FnProto, from uint8) {
@@ -1150,7 +1142,9 @@ func (p *Parser) fornum(fn *FnProto, name *token) error {
 	if err := p.statList(fn); err != nil {
 		return err
 	}
-	p.patchContinuesToHere(fn)
+	if err := p.patchContinuesToHere(fn); err != nil {
+		return err
+	}
 	p.afterblock(fn)
 
 	if err := p.next(tokenEnd); err != nil {
@@ -1159,9 +1153,8 @@ func (p *Parser) fornum(fn *FnProto, name *token) error {
 
 	blockSize := int16(len(fn.ByteCodes) - iforPrep - 1)
 	p.code(fn, bytecode.IABx(bytecode.FORLOOP, sp0, uint16(blockSize)+1))
-	p.patchBreaksToHere(fn)
 	fn.ByteCodes[iforPrep] = bytecode.IABx(bytecode.FORPREP, sp0, uint16(blockSize))
-	return nil
+	return p.patchBreaksToHere(fn)
 }
 
 // forlist -> NAME {,NAME} IN explist DO.
@@ -1235,7 +1228,9 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	if err := p.statList(fn); err != nil {
 		return err
 	}
-	p.patchContinuesToHere(fn)
+	if err := p.patchContinuesToHere(fn); err != nil {
+		return err
+	}
 	p.afterblock(fn)
 
 	if err := p.next(tokenEnd); err != nil {
@@ -1245,8 +1240,7 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	patchJumpToHere(fn, ijmp)
 	fn.code(bytecode.IAsBx(bytecode.TFORCALL, sp0, int16(len(nameToks))), iterTk.LineInfo)
 	fn.code(bytecode.IABx(bytecode.TFORLOOP, sp0+1, uint16(len(fn.ByteCodes)-ijmp)), iterTk.LineInfo)
-	p.patchBreaksToHere(fn)
-	return nil
+	return p.patchBreaksToHere(fn)
 }
 
 func (p *Parser) whilestat(fn *FnProto) error {
@@ -1272,17 +1266,21 @@ func (p *Parser) whilestat(fn *FnProto) error {
 	}
 	p.code(fn, bytecode.IAB(bytecode.TEST, spCondition, 0))
 	iFalseJmp := p.code(fn, bytecode.Jump(0))
+	p.beforeblock(fn)
 	if err := p.statList(fn); err != nil {
 		return err
-	} else if err := p.next(tokenEnd); err != nil {
+	}
+	if err := p.patchContinuesToHere(fn); err != nil {
+		return err
+	}
+	p.afterblock(fn)
+	if err := p.next(tokenEnd); err != nil {
 		return err
 	}
 	iend := int16(len(fn.ByteCodes))
-	p.patchContinuesToHere(fn)
 	p.code(fn, bytecode.Jump(int32(-(iend-istart)-1)))
 	fn.ByteCodes[iFalseJmp] = bytecode.Jump(int32(iend - int16(iFalseJmp)))
-	p.patchBreaksToHere(fn)
-	return nil
+	return p.patchBreaksToHere(fn)
 }
 
 func (p *Parser) repeatstat(fn *FnProto) error {
@@ -1296,6 +1294,7 @@ func (p *Parser) repeatstat(fn *FnProto) error {
 	defer p.leaveLevel()
 
 	istart := len(fn.ByteCodes)
+	p.beforeblock(fn)
 	if err := p.statList(fn); err != nil {
 		return err
 	} else if err := p.next(tokenUntil); err != nil {
@@ -1305,38 +1304,41 @@ func (p *Parser) repeatstat(fn *FnProto) error {
 	if err != nil {
 		return err
 	}
-	p.patchContinuesToHere(fn)
+	if err := p.patchContinuesToHere(fn); err != nil {
+		return err
+	}
 	spCondition, err := p.discharge(fn, tk, condition)
 	if err != nil {
 		return err
 	}
-	p.code(fn, bytecode.IAB(bytecode.TEST, spCondition, 0))
+	from := p.localsScope[len(p.localsScope)-1]
+	if slices.ContainsFunc(fn.Locals[from:], func(l *Local) bool { return l.upvalRef }) {
+		p.code(fn, bytecode.IAB(bytecode.TEST, spCondition, 1))
+		p.code(fn, bytecode.Jump(2))
+		p.code(fn, bytecode.IAB(bytecode.CLOSE, from, 0))
+	} else {
+		p.code(fn, bytecode.IAB(bytecode.TEST, spCondition, 0))
+	}
 	p.code(fn, bytecode.Jump(-int32(len(fn.ByteCodes)-istart+1)))
-	p.patchBreaksToHere(fn)
-	return nil
+	p.afterblock(fn)
+	return p.patchBreaksToHere(fn)
 }
 
 func (p *Parser) breakstat(fn *FnProto) error {
 	breakToken := p.mustnext(tokenBreak)
-	if len(p.breakBlocks) == 0 {
+	if p.loopDepth == 0 {
 		return p.parseErr(breakToken, errors.New("use of a break outside of loop"))
 	}
-	p.breakBlocks[len(p.breakBlocks)-1] = append(
-		p.breakBlocks[len(p.breakBlocks)-1],
-		p.code(fn, bytecode.Jump(0)),
-	)
+	p.addGoto(fn, breakToken, breakLabel)
 	return nil
 }
 
 func (p *Parser) continuestat(fn *FnProto) error {
 	continueToken := p.mustnext(tokenContinue)
-	if len(p.continueBlocks) == 0 {
+	if p.loopDepth == 0 {
 		return p.parseErr(continueToken, errors.New("use of a continue outside of loop"))
 	}
-	p.continueBlocks[len(p.continueBlocks)-1] = append(
-		p.continueBlocks[len(p.continueBlocks)-1],
-		p.code(fn, bytecode.Jump(0)),
-	)
+	p.addGoto(fn, continueToken, continueLabel)
 	return nil
 }
 
@@ -1344,26 +1346,53 @@ func (p *Parser) continuestat(fn *FnProto) error {
 func (p *Parser) labelstat(fn *FnProto) error {
 	label := p.mustnext(tokenLabel)
 	name := label.StringVal
+	icode := len(fn.ByteCodes)
+	if err := p.skipNoopStats(fn); err != nil {
+		return err
+	}
 	if entry := fn.findLabel(name); entry != nil {
 		return p.parseErr(label, fmt.Errorf("label '%s' already defined on line %v", name, entry.token.Line))
 	}
-	icode := len(fn.ByteCodes)
+	lastInBlock, err := p.blockFollow(false)
+	if err != nil {
+		return err
+	}
+	locals := uint8(len(fn.Locals))
+	if lastInBlock && len(p.localsScope) > 0 {
+		locals = p.localsScope[len(p.localsScope)-1]
+	} else if lastInBlock {
+		locals = 0
+	}
+	return p.createLabel(fn, label, name, icode, locals)
+}
+
+// createLabel registers a label in the current block and resolves the pending
+// gotos to it. locals is the number of active locals a goto may not jump past.
+func (p *Parser) createLabel(fn *FnProto, tk *token, name string, pc int, locals uint8) error {
 	level := len(fn.labels) - 1
-	fn.labels[len(fn.labels)-1][name] = labelEntry{token: label, label: name, pc: icode, locals: uint8(len(fn.Locals))}
-	if gotos, hasGotos := fn.gotos[name]; hasGotos {
-		finalGotos := []gotoEntry{}
-		for _, entry := range gotos {
-			if entry.level >= level {
-				fn.ByteCodes[entry.pc] = bytecode.Jump(int32(icode - entry.pc - 1))
-			} else {
-				finalGotos = append(finalGotos, entry)
-			}
+	fn.labels[level][name] = labelEntry{token: tk, label: name, pc: pc, locals: uint8(len(fn.Locals))}
+	needsClose := false
+	finalGotos := []gotoEntry{}
+	for _, entry := range fn.gotos[name] {
+		if entry.level != level {
+			finalGotos = append(finalGotos, entry)
+			continue
+		} else if entry.locals < locals {
+			return p.parseErr(entry.token, fmt.Errorf(
+				"<goto %s> at line %v jumps into the scope of local '%s'",
+				name, entry.token.Line, fn.Locals[entry.locals].name,
+			))
 		}
-		if len(finalGotos) == 0 {
-			delete(fn.gotos, name)
-		} else {
-			fn.gotos[name] = finalGotos
-		}
+		fn.ByteCodes[entry.pc] = bytecode.Jump(int32(pc - entry.pc - 1))
+		needsClose = needsClose || entry.close
+	}
+	if len(finalGotos) == 0 {
+		delete(fn.gotos, name)
+	} else {
+		fn.gotos[name] = finalGotos
+	}
+	if needsClose {
+		p.code(fn, bytecode.IAB(bytecode.CLOSE, uint8(len(fn.Locals)), 0))
 	}
 	return nil
 }
@@ -1377,14 +1406,37 @@ func (p *Parser) gotostat(fn *FnProto) error {
 		p.closeIfCaptured(fn, label.locals)
 		p.code(fn, bytecode.Jump(-int32(len(fn.ByteCodes)-label.pc+1)))
 	} else {
-		fn.gotos[name.StringVal] = append(fn.gotos[name.StringVal], gotoEntry{
-			token: tk,
-			label: name.StringVal,
-			level: len(fn.labels) - 1,
-			pc:    p.code(fn, bytecode.Jump(0)),
-		})
+		p.addGoto(fn, tk, name.StringVal)
 	}
 	return nil
+}
+
+func (p *Parser) addGoto(fn *FnProto, tk *token, name string) {
+	fn.gotos[name] = append(fn.gotos[name], gotoEntry{
+		token:  tk,
+		label:  name,
+		level:  len(fn.labels) - 1,
+		locals: uint8(len(fn.Locals)),
+		pc:     p.code(fn, bytecode.Jump(0)),
+	})
+}
+
+// skipNoopStats parses the ';' and label statements directly after a label so
+// the label can tell whether it is the last statement in its block.
+func (p *Parser) skipNoopStats(fn *FnProto) error {
+	for {
+		if err := p.skipComments(); err != nil {
+			return err
+		}
+		tk, err := p.peek()
+		if err != nil {
+			return err
+		} else if tk.Kind != tokenSemiColon && tk.Kind != tokenLabel {
+			return nil
+		} else if err := p.stat(fn); err != nil {
+			return err
+		}
+	}
 }
 
 // <typedef> ::= "type" <name> ("<" <gtypelistwithdefaults> ">")? <type>.
