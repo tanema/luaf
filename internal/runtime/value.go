@@ -17,8 +17,9 @@ type (
 	APIFunc func(*VM, []any) ([]any, error)
 	// GoFunc is a go func usable by the vm.
 	GoFunc struct {
-		val  APIFunc
-		name string
+		val       APIFunc
+		name      string
+		yieldable bool // lua called by this function can yield through it
 	}
 	// Closure is a lua function encapsulated in the vm.
 	Closure struct {
@@ -267,6 +268,14 @@ func Fn(name string, fn APIFunc) *GoFunc {
 	}
 }
 
+func yieldableFn(name string, fn APIFunc) *GoFunc {
+	return &GoFunc{
+		name:      name,
+		val:       fn,
+		yieldable: true,
+	}
+}
+
 func arith(vm *VM, op parse.MetaMethod, lval, rval any) (any, error) {
 	if op == parse.MetaUNM {
 		if liva, lisInt := lval.(int64); lisInt {
@@ -493,6 +502,9 @@ func eq(vm *VM, lVal, rVal any) (bool, error) {
 			return false, nil
 		}
 		return tlval == rfn, nil
+	case *VM:
+		rvm, ok := rVal.(*VM)
+		return ok && tlval == rvm, nil
 	default:
 		return false, nil
 	}

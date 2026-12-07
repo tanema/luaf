@@ -3,6 +3,8 @@ package parse
 import (
 	"bytes"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -855,6 +857,7 @@ testFn()
 					bytecodes: []uint32{
 						bytecode.IAB(bytecode.GETUPVAL, 0, 0),
 						bytecode.Return(0, 1),
+						bytecode.Return(0, 0),
 					},
 				}, fn.FnTable[0].FnTable[0])
 			},
@@ -1454,4 +1457,39 @@ Bytcodes are not equal.
 
 func parseString(src string) (*FnProto, error) {
 	return Parse("<string>", strings.NewReader(src), ModeText, conf.New())
+}
+
+// TestConcatOperandsAreTopmost checks the invariant the VM relies on to keep the
+// progress of a CONCAT in the stack top: no local is live in the operand registers
+// or above them, so lowering top to the operands never discards a live value.
+func TestConcatOperandsAreTopmost(t *testing.T) {
+	t.Parallel()
+	var checkFn func(t *testing.T, fn *FnProto)
+	checkFn = func(t *testing.T, fn *FnProto) {
+		t.Helper()
+		for pc, code := range fn.ByteCodes {
+			if bytecode.GetOp(code) != bytecode.CONCAT {
+				continue
+			}
+			for reg := bytecode.GetB(code); reg <= 255; reg++ {
+				name, live := fn.LocalNameAt(uint8(reg), pc)
+				assert.False(t, live, "%s:%d local %q live in register %d at or above concat operands",
+					fn.Filename, fn.LineTrace[pc].Line, name, reg)
+			}
+		}
+		for _, child := range fn.FnTable {
+			checkFn(t, child)
+		}
+	}
+
+	files, err := filepath.Glob("../../test/*.lua")
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, path := range files {
+		src, err := os.ReadFile(path)
+		require.NoError(t, err)
+		fn, err := Parse(path, bytes.NewReader(src), ModeText, conf.New())
+		require.NoError(t, err, path)
+		checkFn(t, fn)
+	}
 }

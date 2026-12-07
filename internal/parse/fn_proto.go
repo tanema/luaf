@@ -209,6 +209,10 @@ func NewFnProtoFrom(fn *FnProto) *FnProto {
 // Name returns the local's name.
 func (l *Local) Name() string { return l.name }
 
+// needsClose is true when leaving the local's scope requires a CLOSE, either to
+// close upvalues that captured it or to call its __close metamethod.
+func (l *Local) needsClose() bool { return l.upvalRef || l.attrClose }
+
 func (fn *FnProto) addFn(newfn *FnProto) uint16 {
 	fn.FnTable = append(fn.FnTable, newfn)
 	return uint16(len(fn.FnTable) - 1)
@@ -328,9 +332,8 @@ func (fn *FnProto) checkGotos(p *Parser) error {
 //   - Specialize Ops Add -> AddI
 //   - Duplicate load values, LoadI 0, 1, LOADI 1, 1, ADD 0, 0, 1 => LoadI 0, 1, ADD 0, 0, 0
 func (fn *FnProto) finalize(p *Parser) error {
-	if len(fn.ByteCodes) == 0 || !bytecode.IsReturn(fn.ByteCodes[len(fn.ByteCodes)-1]) {
-		p.code(fn, bytecode.Return(0, 0))
-	}
+	// always emitted, even after a return, because jumps can target the end of the function.
+	p.code(fn, bytecode.Return(0, 0))
 
 	for _, lcl := range fn.AllLocals {
 		if lcl.endPC == -1 {

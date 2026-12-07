@@ -46,7 +46,7 @@ func createDefaultEnv(withLibs bool) *Table {
 			"tostring":       Fn("tostring", stdToString),
 			"type":           Fn("type", stdType),
 			"warn":           Fn("warn", stdWarn),
-			"xpcall":         Fn("xpcall", stdXPCall),
+			"xpcall":         yieldableFn("xpcall", stdXPCall),
 			"package":        stdPackageLib,
 		},
 	}
@@ -269,10 +269,18 @@ func stdXPCall(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "xpcall", "function|table", "function|table"); err != nil {
 		return []any{nil}, err
 	}
+	vm.handlers = append(vm.handlers, args[1])
 	values, err := vm.call(args[0], args[2:])
-	if err != nil {
-		res, err := vm.call(args[1], []any{getErrVal(err)})
-		return append([]any{false}, res...), err
+	vm.handlers = vm.handlers[:len(vm.handlers)-1]
+	if vm.yielding {
+		bottom := vm.yieldedCallFrame()
+		bottom.protected, bottom.handler = true, args[1]
+		return nil, err
+	} else if err != nil {
+		if !isHandled(err) { // raised before any lua ran, e.g. stack overflow
+			err = vm.applyHandler(args[1], err)
+		}
+		return []any{false, getErrVal(err)}, nil
 	}
 	return append([]any{true}, values...), nil
 }

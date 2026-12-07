@@ -213,7 +213,7 @@ func (p *Parser) afterblock(fn *FnProto) {
 	hasUpvalRef := false
 	for _, local := range fn.Locals[from:] {
 		local.endPC = len(fn.ByteCodes)
-		if local.upvalRef {
+		if local.needsClose() {
 			hasUpvalRef = true
 		}
 	}
@@ -248,7 +248,7 @@ func (p *Parser) patchContinuesToHere(fn *FnProto) error {
 
 func (p *Parser) closeIfCaptured(fn *FnProto, from uint8) {
 	for _, local := range fn.Locals[from:] {
-		if local.upvalRef {
+		if local.needsClose() {
 			fn.code(bytecode.IAB(bytecode.CLOSE, from, 0), p.lastTokenInfo)
 			return
 		}
@@ -955,7 +955,8 @@ func (p *Parser) returnExprs(fn *FnProto, tk *token, exprs []expression, sp0 uin
 		if expr.paren {
 			break
 		}
-		if len(exprs) == 1 { // only fn call so true tail call
+		// only fn call so true tail call, unless a variable must be closed after it returns
+		if len(exprs) == 1 && !slices.ContainsFunc(fn.Locals, func(l *Local) bool { return l.attrClose }) {
 			expr.tail = true
 			_, err := p.dischargeTo(fn, tk, expr, sp0)
 			return err
@@ -1301,7 +1302,7 @@ func (p *Parser) repeatstat(fn *FnProto) error {
 		return err
 	}
 	from := p.localsScope[len(p.localsScope)-1]
-	if slices.ContainsFunc(fn.Locals[from:], func(l *Local) bool { return l.upvalRef }) {
+	if slices.ContainsFunc(fn.Locals[from:], (*Local).needsClose) {
 		exitJmps, err := p.condJump(fn, tk, condition, true)
 		if err != nil {
 			return err

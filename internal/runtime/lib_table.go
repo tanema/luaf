@@ -89,7 +89,7 @@ func (t *Table) Get(key any) (any, error) {
 			return nil, nil
 		}
 	case nil:
-		return nil, errors.New("table index is nil")
+		return nil, nil
 	}
 	t.mx.RLock()
 	val, ok := t.hashtable[toKey(key)]

@@ -18,12 +18,13 @@ local function customAssert(got, msg, assertMsg, ...)
   local linfo = debug.getinfo(4)
   local location = linfo and string.format("%s:%d: ", linfo.short_src, linfo.currentline) or ""
 
+  local vals = table.pack(...)
   local msgVals = {}
-  for i, val in ipairs({ ... }) do
-    msgVals[i] = fmtVal(val)
+  for i = 1, vals.n do
+    msgVals[i] = fmtVal(vals[i])
   end
 
-  local base = location .. string.format(assertMsg, table.unpack(msgVals))
+  local base = location .. string.format(assertMsg, table.unpack(msgVals, 1, vals.n))
   if msg ~= nil and msg ~= "" then base = base .. " (" .. tostring(msg) .. ")" end
 
   util.fail(base)

@@ -21,6 +21,7 @@ type (
 		Filename  string
 		Traceback []string
 		Value     any
+		Handled   bool // Value was already replaced by an xpcall message handler
 	}
 )
 

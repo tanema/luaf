@@ -325,7 +325,7 @@ function callTests.testMultipleReturns()
   a, b, c, d = unlpack(pack(ret2(f()), ret2(f())))
   t.assert.Eq(a, 1)
   t.assert.Eq(b, 1)
-  t.assert.Nil(c)
+  t.assert.Eq(c, 2)
   t.assert.Nil(d)
 
   a, b, c, d = unlpack(pack(ret2(f()), (ret2(f()))))
@@ -603,6 +603,28 @@ function callTests.testParenthesizedArgTruncates()
   t.assert.Eq(4, count(0, three()))
   t.assert.Eq(1, passVarargs(1, 2, 3))
   t.assert.Eq(1, passVarargs())
+end
+
+function callTests.testReturnFromIfAtEndOfFunction()
+  local function g(i)
+    if i < 0 then return 1 end
+  end
+  local function h()
+    local r = g(5)
+    return "after", r
+  end
+  t.assert.Eq({ "after" }, { h() })
+  t.assert.Eq(1, g(-1))
+end
+
+function callTests.testReturnedClosureKeepsCapturedLocal()
+  local function mk()
+    local t = {}
+    return t, function() return t end, "extra"
+  end
+  local t1, f, extra = mk()
+  t.assert.Eq(t1, f())
+  t.assert.Eq("extra", extra)
 end
 
 return callTests

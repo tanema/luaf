@@ -240,7 +240,7 @@ function gotoTests.testGotosWithTBC()
   goto L1
 
   ::L4::
-  t.assert.True(X)
+  t.assert.Nil(X)
   goto L5 -- varX dead here
 
   ::L1::
@@ -250,7 +250,7 @@ function gotoTests.testGotosWithTBC()
 
   ::L3::
   t.assert.True(X)
-  goto L4 -- varX alive here
+  goto L4 -- varX dead here
 
   ::L2::
   t.assert.True(X)

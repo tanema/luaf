@@ -31,11 +31,11 @@ func createCoroutineLib() *Table {
 		hashtable: map[any]any{
 			"close":       Fn("coroutine.close", stdThreadClose),
 			"create":      Fn("coroutine.create", stdThreadCreate),
-			"isyieldable": Fn("coroutine.isyeildable", stdThreadIsYieldable),
+			"isyieldable": yieldableFn("coroutine.isyieldable", stdThreadIsYieldable),
 			"running":     Fn("coroutine.running", stdThreadRunning),
 			"status":      Fn("coroutine.status", stdThreadStatus),
 			"resume":      Fn("coroutine.resume", stdThreadResume),
-			"yield":       Fn("coroutine.yield", stdThreadYield),
+			"yield":       yieldableFn("coroutine.yield", stdThreadYield),
 			"wrap":        Fn("coroutine.wrap", stdThreadWrap),
 		},
 	}
@@ -56,21 +56,18 @@ func stdThreadIsYieldable(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "coroutine.isyieldable", "~thread"); err != nil {
 		return nil, err
 	}
+	thread := vm
 	if len(args) > 0 {
-		return []any{args[0].(*VM).yieldable}, nil
+		thread = args[0].(*VM)
 	}
-	return []any{vm.yieldable}, nil
+	return []any{thread.yieldable && thread.nny == 0}, nil
 }
 
 func stdThreadRunning(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "coroutine.running", "~thread"); err != nil {
 		return nil, err
 	}
-	status := vm.status
-	if len(args) > 0 {
-		status = args[0].(*VM).status
-	}
-	return []any{vm, status == threadStateRunning}, nil
+	return []any{vm, !vm.yieldable}, nil
 }
 
 func stdThreadStatus(_ *VM, args []any) ([]any, error) {
@@ -80,51 +77,64 @@ func stdThreadStatus(_ *VM, args []any) ([]any, error) {
 	return []any{string(args[0].(*VM).status)}, nil
 }
 
-func stdThreadClose(vm *VM, args []any) ([]any, error) {
+func stdThreadClose(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "coroutine.close", "thread"); err != nil {
 		return nil, err
 	}
-	thread := vm
-	if len(args) > 0 {
-		thread = args[0].(*VM)
+	thread := args[0].(*VM)
+	switch thread.status {
+	case threadStateRunning:
+		return nil, errors.New("cannot close a running coroutine")
+	case threadStateNormal:
+		return nil, errors.New("cannot close a normal coroutine")
+	case threadStateDead:
+		if err := thread.deadErr; err != nil {
+			thread.deadErr = nil
+			return []any{false, getErrVal(err)}, nil
+		}
+		return []any{true}, nil
+	default:
+		if err := thread.closeSuspended(); err != nil {
+			return []any{false, getErrVal(err)}, nil
+		}
+		return []any{true}, nil
 	}
-
-	if !thread.yieldable {
-		return nil, errors.New("cannot close main thread")
-	}
-
-	thread.cancel()
-	return []any{}, nil
 }
 
-func stdThreadResume(_ *VM, args []any) ([]any, error) {
+func stdThreadResume(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "coroutine.resume", "thread"); err != nil {
 		return nil, err
 	}
-	return args[0].(*VM).resume(args[1:])
+	res, err := args[0].(*VM).resume(vm, args[1:])
+	if err != nil {
+		return []any{false, getErrVal(err)}, nil
+	}
+	return append([]any{true}, res...), nil
 }
 
 func stdThreadYield(vm *VM, args []any) ([]any, error) {
 	if !vm.yieldable {
-		return nil, errors.New("cannot yield from outside a coroutine")
+		return nil, errors.New("attempt to yield from outside a coroutine")
+	} else if vm.nny > 0 {
+		return nil, errors.New("attempt to yield across a C-call boundary")
 	}
-	return args, &Interrupt{kind: InterruptYield}
+	vm.yielding = true
+	vm.yieldVals = args
+	return nil, &Interrupt{kind: InterruptYield}
 }
 
 func stdThreadWrap(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "coroutine.wrap", "function"); err != nil {
 		return nil, err
 	}
-
 	newVM, err := vm.newYieldable(args[0])
-	resume := func(_ *VM, args []any) ([]any, error) {
-		res, err := newVM.resume(args)
-		if err != nil {
-			return nil, err
-		}
-		return res[1:], nil
+	if err != nil {
+		return nil, err
 	}
-	return []any{Fn("coroutine.resume", resume)}, err
+	resume := func(caller *VM, args []any) ([]any, error) {
+		return newVM.resume(caller, args)
+	}
+	return []any{Fn("coroutine.resume", resume)}, nil
 }
 
 func stdThreadToString(_ *VM, args []any) ([]any, error) {

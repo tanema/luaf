@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"math"
 	"math/rand"
 	"time"
@@ -59,8 +60,8 @@ func stdMathFn(name string, mustFloat bool, fn func(float64) float64) *GoFunc {
 	}
 }
 
-func stdMathFmod(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "math.fmod", "number"); err != nil {
+func stdMathModf(_ *VM, args []any) ([]any, error) {
+	if err := assertArguments(args, "math.modf", "number"); err != nil {
 		return nil, err
 	}
 	n, frac := math.Modf(toFloat(args[0]))
@@ -71,16 +72,19 @@ func stdMathFmod(_ *VM, args []any) ([]any, error) {
 	return []any{res, frac}, nil
 }
 
-func stdMathModf(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "math.modf", "number", "number"); err != nil {
+func stdMathFmod(_ *VM, args []any) ([]any, error) {
+	if err := assertArguments(args, "math.fmod", "number", "number"); err != nil {
 		return nil, err
 	}
-	n := math.Mod(toFloat(args[0]), toFloat(args[1]))
-	var res any = n
-	if _, isInt := args[0].(int64); isInt {
-		res = toInt(res)
+	a, aIsInt := args[0].(int64)
+	b, bIsInt := args[1].(int64)
+	if aIsInt && bIsInt {
+		if b == 0 {
+			return nil, argumentErr(2, "math.fmod", errors.New("zero"))
+		}
+		return []any{a % b}, nil
 	}
-	return []any{res}, nil
+	return []any{math.Mod(toFloat(args[0]), toFloat(args[1]))}, nil
 }
 
 func stdMathMax(_ *VM, args []any) ([]any, error) {

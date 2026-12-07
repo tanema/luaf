@@ -17,8 +17,8 @@
   </p>
 </div>
 
-luaf is an **experimental** implementation of lua 5.4 for learning purposes and luafs 🤠.
-It aims to be fully feature compatible with lua 5.4 as well as additions that also
+luaf is an **experimental** implementation of lua 5.5 for learning purposes and luafs 🤠.
+It aims to be fully feature compatible with lua 5.5 as well as additions that also
 aims to make lua a more feature complete language.
 
 See [luaf.dev](https://luaf.dev) for more information and documentation.

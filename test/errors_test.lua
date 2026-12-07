@@ -318,7 +318,6 @@ function errorTests.testIndexCalls()
 end
 
 function errorTests.testCoroutineErrors()
-  t.skip("Hangs")
   local function f()
     local c = coroutine.create(f)
     local _, b = coroutine.resume(c)
@@ -326,7 +325,7 @@ function errorTests.testCoroutineErrors()
   end
   local res = f()
   t.assert.Contains(res, "C stack overflow")
-  t.assert.Error(function() coroutine.yield() end, "outsite a coroutine")
+  t.assert.Error(function() coroutine.yield() end, "outside a coroutine")
   f = coroutine.wrap(function() table.sort({ 1, 2, 3 }, coroutine.yield) end)
   t.assert.Error(f, "yield across")
 end
@@ -513,6 +512,96 @@ function errorTests.testLocalVariablesLimits()
   end
   local _, b = load(s .. "b\n")
   t.assert.Contains(b, "too many local variables")
+end
+
+function errorTests.testErrorPosition()
+  local _, msg = pcall(function() error("from lua") end)
+  t.assert.True(string.find(msg, "errors_test.lua:%d+: from lua"), msg)
+
+  local function raise() error("level two", 2) end
+  local line = debug.getinfo(1).currentline + 1
+  _, msg = pcall(function() raise() end)
+  t.assert.Contains(msg, "errors_test.lua:" .. line .. ": level two")
+
+  t.assert.Eq({ false, "from go" }, { pcall(error, "from go") })
+end
+
+local function countingHandler()
+  local calls = {}
+  return calls, function(msg)
+    calls[#calls + 1] = msg
+    return "handled:" .. tostring(msg)
+  end
+end
+
+function errorTests.testXpcallHandlerRunsBeforeClose()
+  local log = {}
+  local ok, err = xpcall(function()
+    local a <close> = setmetatable({}, { __close = function(_, e) log[#log + 1] = "close:" .. e end })
+    error("boom", 0)
+  end, function(msg)
+    log[#log + 1] = "handler:" .. msg
+    return "H"
+  end)
+  t.assert.False(ok)
+  t.assert.Eq("H", err)
+  t.assert.Eq({ "handler:boom", "close:H" }, log)
+end
+
+function errorTests.testXpcallHandlerSeesErrorFrame()
+  local names = {}
+  xpcall(function()
+    local function failing() error("x") end
+    failing()
+  end, function()
+    for level = 1, 10 do
+      local info = debug.getinfo(level)
+      if not info then break end
+      names[#names + 1] = info.name
+    end
+  end)
+  t.assert.Contains(names, "failing")
+end
+
+function errorTests.testXpcallHandlerCalledOnceThroughNestedCalls()
+  local calls, handler = countingHandler()
+  local obj = setmetatable({}, { __index = function() error("idx", 0) end })
+  t.assert.Eq({ false, "handled:idx" }, { xpcall(function() return obj.x end, handler) })
+  t.assert.Eq({ "idx" }, calls)
+
+  calls, handler = countingHandler()
+  local sortErr = function()
+    table.sort({ 3, 2, 1 }, function() error("cmp", 0) end)
+  end
+  t.assert.Eq({ false, "handled:cmp" }, { xpcall(sortErr, handler) })
+  t.assert.Eq({ "cmp" }, calls)
+end
+
+function errorTests.testXpcallHandlerErrorIsReturned()
+  t.assert.Eq({ false, "in handler" }, { xpcall(error, function() error("in handler", 0) end, "x") })
+end
+
+function errorTests.testInnerPcallKeepsOuterHandlerUnused()
+  local calls, handler = countingHandler()
+  t.assert.Eq({ true, false, "inner" }, { xpcall(function() return pcall(error, "inner", 0) end, handler) })
+  t.assert.Empty(calls)
+end
+
+function errorTests.testXpcallHandlerAfterYield()
+  local log = {}
+  local co = coroutine.wrap(function()
+    return xpcall(function()
+      local a <close> = setmetatable({}, { __close = function(_, e) log[#log + 1] = "close:" .. e end })
+      coroutine.yield()
+      error("late", 0)
+    end, function(msg)
+      log[#log + 1] = "handler:" .. msg
+      return "H"
+    end)
+  end)
+  co()
+  t.assert.Eq({ false, "H" }, { co() })
+  t.assert.Eq({ "handler:late", "close:H" }, log)
 end
 
 return errorTests

@@ -124,9 +124,55 @@ func isEnvReg(f *frame, pc, reg int64) bool {
 	return ok && name == _ENVName && (kind == kindLocal || kind == kindUpvalue)
 }
 
+// handleError applies the message handler of the innermost xpcall to an error that
+// was just raised, before the stack is unwound, like Lua does.
+func (vm *VM) handleError(err error) error {
+	n := len(vm.handlers)
+	if n == 0 || vm.handlers[n-1] == nil || isHandled(err) {
+		return err
+	}
+	return vm.applyHandler(vm.handlers[n-1], err)
+}
+
+// applyHandler calls an xpcall message handler with the error value and returns an
+// error carrying its first result. An error raised by the handler becomes the value.
+func (vm *VM) applyHandler(handler any, err error) error {
+	n := len(vm.handlers)
+	vm.handlers = append(vm.handlers, nil) // errors inside the handler are not handled again
+	vm.nny++
+	res, handlerErr := vm.call(handler, []any{getErrVal(err)})
+	vm.nny--
+	vm.handlers = vm.handlers[:n]
+
+	var val any
+	if handlerErr != nil {
+		val = getErrVal(handlerErr)
+	} else if len(res) > 0 {
+		val = res[0]
+	}
+	handled := &lerrors.Error{Kind: lerrors.UserErr, Err: errors.New(ToString(val)), Value: val, Handled: true}
+	if luaErr, ok := errors.AsType[*lerrors.Error](err); ok {
+		handled.Filename, handled.Line, handled.Column = luaErr.Filename, luaErr.Line, luaErr.Column
+		handled.Traceback = luaErr.Traceback
+	}
+	return handled
+}
+
+func isHandled(err error) bool {
+	luaErr, ok := errors.AsType[*lerrors.Error](err)
+	return ok && luaErr.Handled
+}
+
+// isLuaErr is true for errors raised by a nested lua call. They already carry their
+// position so they are not annotated with the register of the calling instruction.
+func isLuaErr(err error) bool {
+	_, ok := errors.AsType[*lerrors.Error](err)
+	return ok
+}
+
 func (vm *VM) annotate(f *frame, reg int64, err error) error {
-	if err == nil {
-		return nil
+	if err == nil || isLuaErr(err) {
+		return err
 	}
 	msg := err.Error()
 	if strings.HasSuffix(msg, "')") {
@@ -163,8 +209,8 @@ func annotateMetamethodErr(op parse.MetaMethod, err error) error {
 }
 
 func (vm *VM) annotateUpvalue(f *frame, upIdx int64, err error) error {
-	if err == nil {
-		return nil
+	if err == nil || isLuaErr(err) {
+		return err
 	}
 	msg := err.Error()
 	if strings.HasSuffix(msg, "')") || !isNameableErr(msg) || int(upIdx) >= len(f.fn.UpIndexes) {
@@ -178,8 +224,8 @@ func (vm *VM) annotateUpvalue(f *frame, upIdx int64, err error) error {
 }
 
 func (vm *VM) annotateArithErr(f *frame, op parse.MetaMethod, bVal any, bReg, cReg int64, err error) error {
-	if err == nil {
-		return nil
+	if err == nil || isLuaErr(err) {
+		return err
 	}
 	msg := err.Error()
 	reg := bReg
@@ -201,15 +247,21 @@ func (vm *VM) annotateArithErr(f *frame, op parse.MetaMethod, bVal any, bReg, cR
 func newUserErr(vm *VM, level int, val any) error {
 	var ci callInfo
 	csl := int(vm.callDepth) + 1
-	if csl > 0 && level > 0 && level < csl {
-		ci = vm.callStack[csl-level]
-	} else if csl > 0 {
-		ci = vm.callStack[csl-1]
+	idx := csl - 1
+	if level > 0 && level < csl {
+		idx = csl - level
+	}
+	if idx >= 0 {
+		// each entry holds the line it was called from, the caller's entry holds its file.
+		ci = vm.callStack[idx]
+		if idx > 0 {
+			ci.filename = vm.callStack[idx-1].filename
+		}
 	}
 
 	var err error
 	if str, isStr := val.(string); isStr {
-		if level > 0 {
+		if level > 0 && ci.filename != coreCallstackFilename {
 			str = fmt.Sprintf("%s:%d: %s", ci.filename, ci.Line, str)
 		}
 		err = errors.New(str)

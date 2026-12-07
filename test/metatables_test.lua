@@ -47,4 +47,15 @@ function metaTableTests.testFormatToString()
   t.assert.Error(function() print(tostring(m)) end, "'__tostring' must return a string")
 end
 
+function metaTableTests.testNewIndexReceivesValue()
+  local got = {}
+  local tbl = setmetatable({}, {
+    __newindex = function(_, k, v) got[k] = v end,
+  })
+  local value = "assigned"
+  tbl.key = value
+  tbl[1] = 42
+  t.assert.Eq({ key = "assigned", [1] = 42 }, got)
+end
+
 return metaTableTests

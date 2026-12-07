@@ -13,7 +13,7 @@ func createDebugLib() *Table {
 func stdDebugTraceback(vm *VM, _ []any) ([]any, error) {
 	tbl := NewTable(nil, nil)
 	for i := range vm.callDepth {
-		tbl.val = append(tbl.val, vm.callStack[i])
+		tbl.val = append(tbl.val, vm.callStack[i].String())
 	}
 	return []any{tbl}, nil
 }
