@@ -131,6 +131,14 @@ func True(dst uint8) uint32 { return IAB(LOADTRUE, dst, 0) }
 // False creates an instruction loads a false value.
 func False(dst uint8) uint32 { return IAB(LOADFALSE, dst, 0) }
 
+// Test creates a TEST instruction that skips the next instruction unless the
+// truthiness of R[src] matches k.
+func Test(src uint8, k bool) uint32 { return IABC(TEST, src, 0, 0, k) }
+
+// TestSet creates a TESTSET instruction that copies R[src] into R[dst] when its
+// truthiness matches k and skips the next instruction otherwise.
+func TestSet(dst, src uint8, k bool) uint32 { return IABC(TESTSET, dst, src, 0, k) }
+
 // Bool creates an instruction that loads true or false depending on the value.
 func Bool(val bool, dst uint8) uint32 {
 	if val {
@@ -274,7 +282,7 @@ func opKind(op Op) Type {
 		GETTABLE, GETI, GETFIELD, SETTABUP, SETUPVAL, SETTABLE, SETI, SETFIELD,
 		SELF, ADD, ADDI, SUB, MUL, MOD, POW, DIV, IDIV, BAND, BOR, BXOR, SHL, SHR,
 		SHLI, SHRI, SAR, UNM, BNOT, NOT, LEN, CONCAT, TBC, CLOSE, EQ, EQK, EQI, LT,
-		LTI, LE, LEI, TEST, TESTSET, CALL, TAILCALL, RETURN, RETURN0,
+		LTI, LE, LEI, GTI, GEI, TEST, TESTSET, CALL, TAILCALL, RETURN, RETURN0,
 		RETURN1, VARARG, SUBK, MULK, MODK, POWK, DIVK, IDIVK, BANDK, BORK, BXORK,
 		ADDK, MMBIN, MMBINI, MMBINK, GETVARG:
 		return TypeABC

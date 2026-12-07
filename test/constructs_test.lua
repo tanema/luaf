@@ -69,6 +69,353 @@ function constructTests.testOperators()
   _ENV.XX = nil
 end
 
+function constructTests.testConstOperandOrder()
+  local x = 3
+  t.assert.Eq(7, 10 - x)
+  t.assert.Eq(10 / 3, 10 / x)
+  t.assert.Eq(3, 10 // x)
+  t.assert.Eq(1, 10 % x)
+  t.assert.Eq(8.0, 2 ^ x)
+  t.assert.Eq(-7, x - 10)
+  t.assert.Eq(0.3, x / 10)
+  t.assert.Eq(0, x // 10)
+  t.assert.Eq(3, x % 10)
+  t.assert.Eq(9.0, x ^ 2)
+  t.assert.Eq(13, 10 + x)
+  t.assert.Eq(130, 127 + x + 0)
+  t.assert.Eq(-125, x + -128)
+  t.assert.Eq(131, x + 128)
+  t.assert.Eq(2, 6 & x)
+  t.assert.Eq(7, 6 | x)
+  t.assert.Eq(5, 6 ~ x)
+end
+
+function constructTests.testConstOperandMetamethodOrder()
+  local function order(a, b) return type(a) .. "," .. type(b) end
+  local obj = setmetatable({}, {
+    __add = order,
+    __sub = order,
+    __mul = order,
+    __div = order,
+    __mod = order,
+    __pow = order,
+    __idiv = order,
+    __band = order,
+    __bor = order,
+    __bxor = order,
+    __concat = order,
+  })
+  t.assert.Eq("number,table", 1 + obj)
+  t.assert.Eq("number,table", 1 - obj)
+  t.assert.Eq("number,table", 1 * obj)
+  t.assert.Eq("number,table", 1 / obj)
+  t.assert.Eq("number,table", 1 % obj)
+  t.assert.Eq("number,table", 1 ^ obj)
+  t.assert.Eq("number,table", 1 // obj)
+  t.assert.Eq("number,table", 1 & obj)
+  t.assert.Eq("number,table", 1 | obj)
+  t.assert.Eq("number,table", 1 ~ obj)
+  t.assert.Eq("table,number", obj + 1)
+  t.assert.Eq("table,number", obj - 1)
+  t.assert.Eq("table,number", obj * 1)
+  t.assert.Eq("table,number", obj / 1)
+  t.assert.Eq("table,number", obj % 1)
+  t.assert.Eq("table,number", obj ^ 1)
+  t.assert.Eq("table,number", obj // 1)
+  t.assert.Eq("table,number", obj & 1)
+  t.assert.Eq("table,number", obj | 1)
+  t.assert.Eq("table,number", obj ~ 1)
+  t.assert.Eq("number,table", 1 .. obj)
+  t.assert.Eq("table,number", obj .. 1)
+end
+
+function constructTests.testCompareMetamethodOrder()
+  local seen
+  local obj = setmetatable({}, {
+    __lt = function(a, b)
+      seen = type(a) .. "," .. type(b)
+      return true
+    end,
+  })
+  local _ = 1 < obj
+  t.assert.Eq("number,table", seen)
+  _ = obj < 1
+  t.assert.Eq("table,number", seen)
+end
+
+function constructTests.testGreaterThanMetamethodOrder()
+  local seen
+  local function record(name)
+    return function(a, b)
+      seen = name .. ":" .. type(a) .. "," .. type(b)
+      return true
+    end
+  end
+  local obj = setmetatable({}, { __lt = record("lt"), __le = record("le") })
+  local other = setmetatable({}, { __lt = record("lt"), __le = record("le") })
+  t.assert.True(obj > 1)
+  t.assert.Eq("lt:number,table", seen)
+  t.assert.True(1 > obj)
+  t.assert.Eq("lt:table,number", seen)
+  t.assert.True(obj >= 1)
+  t.assert.Eq("le:number,table", seen)
+  t.assert.True(1 >= obj)
+  t.assert.Eq("le:table,number", seen)
+  t.assert.True(obj > 1000)
+  t.assert.Eq("lt:number,table", seen)
+  local first
+  local mt = {
+    __lt = function(a)
+      first = a
+      return true
+    end,
+  }
+  local left, right = setmetatable({}, mt), setmetatable({}, mt)
+  local _ = left > right
+  t.assert.Eq(right, first)
+  _ = obj >= other
+  t.assert.Eq("le:table,table", seen)
+end
+
+function constructTests.testFloatDivisionByZero()
+  local zero, one, minusOne = 0, 1, -1
+  local folded = 0 / 0
+  local runtime = zero / zero
+  t.assert.True(folded ~= folded)
+  t.assert.True(runtime ~= runtime)
+  t.assert.Eq(math.huge, 1 / 0)
+  t.assert.Eq(-math.huge, -1 / 0)
+  t.assert.Eq(math.huge, one / zero)
+  t.assert.Eq(-math.huge, minusOne / zero)
+  t.assert.Eq(-math.huge, one / -0.0)
+  t.assert.Eq(math.huge, 1 // 0.0)
+  t.assert.Eq(-math.huge, -1 // 0.0)
+  local mod = 5 % 0.0
+  t.assert.True(mod ~= mod)
+end
+
+function constructTests.testNonFiniteToString()
+  local zero = 0
+  t.assert.Eq("inf", tostring(1 / 0))
+  t.assert.Eq("-inf", tostring(-1 / 0))
+  t.assert.Eq("inf", tostring(math.huge))
+  t.assert.Eq("inf", 1 / 0 .. "")
+  t.assert.Eq("x-inf", "x" .. -1 / 0)
+  t.assert.Eq("x-inf", "x" .. -1 / zero)
+  local nan = tostring(zero / zero)
+  t.assert.True(nan == "nan" or nan == "-nan")
+  t.assert.Eq("a1.5", "a" .. 1.5)
+  t.assert.Eq(math.huge, load("return " .. string.format("%q", 1 / 0))())
+  t.assert.Eq(-math.huge, load("return " .. string.format("%q", -1 / 0))())
+  local reloaded = load("return " .. string.format("%q", 0 / 0))()
+  t.assert.True(reloaded ~= reloaded)
+end
+
+function constructTests.testMathHuge()
+  t.assert.Eq("float", math.type(math.huge))
+  t.assert.Eq(math.huge, math.huge * 2)
+  t.assert.True(math.huge > 1e308)
+  t.assert.True(math.huge > math.maxinteger)
+  t.assert.True(-math.huge < math.mininteger)
+  local diff = math.huge - math.huge
+  t.assert.True(diff ~= diff)
+  t.assert.Eq(5.5, 5.5 % math.huge)
+end
+
+function constructTests.testCompareNaN()
+  local nan = math.sqrt(-1)
+  t.assert.False(nan < 1)
+  t.assert.False(nan <= 1)
+  t.assert.False(nan > 1)
+  t.assert.False(nan >= 1)
+  t.assert.False(1 < nan)
+  t.assert.False(1 <= nan)
+  t.assert.False(1 > nan)
+  t.assert.False(1 >= nan)
+  t.assert.False(nan <= nan)
+  t.assert.False(nan == nan)
+  t.assert.True(nan ~= nan)
+  local one = 1
+  t.assert.False(one <= nan)
+  t.assert.False(nan >= one)
+  t.assert.False(math.maxinteger <= nan)
+  t.assert.False(nan <= math.mininteger)
+  local hit = false
+  if nan <= 1 or nan >= 1 then hit = true end
+  t.assert.False(hit)
+end
+
+function constructTests.testCompareIntegerPrecision()
+  local m = math.maxinteger
+  t.assert.False(m == m - 1)
+  t.assert.True(m ~= m - 1)
+  t.assert.True(m - 1 < m)
+  t.assert.False(m <= m - 1)
+  t.assert.True(m > m - 1)
+  t.assert.False(m - 1 >= m)
+
+  local exact = math.tointeger(2 ^ 53)
+  local f = 2 ^ 53
+  t.assert.False(exact + 1 == f)
+  t.assert.True(exact + 1 > f)
+  t.assert.True(f < exact + 1)
+  t.assert.False(exact + 1 <= f)
+  t.assert.True(exact == f)
+  t.assert.False(m + 0.0 == m)
+  t.assert.True(m < m + 0.0)
+  t.assert.True(math.mininteger == -2 ^ 63)
+  t.assert.True(math.mininteger <= -2 ^ 63)
+  t.assert.False(9007199254740993 == 9007199254740992)
+  t.assert.True(9007199254740993 > 9007199254740992)
+  t.assert.False(9007199254740993 == 2 ^ 53)
+end
+
+function constructTests.testGreaterThanOrder()
+  local log = {}
+  local function f(n)
+    log[#log + 1] = n
+    return n
+  end
+  t.assert.False(f(1) > f(2))
+  t.assert.False(f(3) >= f(4))
+  t.assert.Eq("1,2,3,4", table.concat(log, ","))
+  local a = 5
+  t.assert.True(a > 3)
+  t.assert.True(a >= 5)
+  t.assert.False(a > 5)
+  t.assert.True(3 < a)
+  t.assert.False(3 > a)
+  t.assert.False(-1 >= a)
+  t.assert.True(a > -128)
+  t.assert.False(127 < a)
+  t.assert.True(a > 4.5)
+  local hits = 0
+  if a > 3 then hits = hits + 1 end
+  if a >= 6 then hits = hits + 100 end
+  if not (a > 5) then hits = hits + 1 end
+  if 10 > a and a >= -5 then hits = hits + 1 end
+  t.assert.Eq(3, hits)
+end
+
+function constructTests.testStringCoercionOperandOrder()
+  local s = "3"
+  t.assert.Eq(7, 10 - s)
+  t.assert.Eq(-7, s - 10)
+  t.assert.Eq(2.0, 6 / s)
+  t.assert.Eq(0.5, s / 6)
+end
+
+function constructTests.testAddImmediateFloat()
+  local f = 1.5
+  t.assert.Eq(2.5, f + 1)
+  t.assert.Eq(-126.5, f + -128)
+end
+
+function constructTests.testCompareImmediateNonZeroRegister()
+  local x = 1
+  local a, b, c, d = 0, x < 3, x <= 1, x == 1
+  t.assert.Eq(0, a)
+  t.assert.True(b)
+  t.assert.True(c)
+  t.assert.True(d)
+  local e, f, g = x < 1, x <= 0, x == 2
+  t.assert.False(e)
+  t.assert.False(f)
+  t.assert.False(g)
+  local s = "a"
+  local h, i = s == "a", s == "b"
+  t.assert.True(h)
+  t.assert.False(i)
+end
+
+function constructTests.testCompareImmediateNegative()
+  local x = -5
+  t.assert.True(x < -1)
+  t.assert.False(x < -5)
+  t.assert.True(x <= -5)
+  t.assert.False(x <= -6)
+  t.assert.True(x == -5)
+  t.assert.False(x == -1)
+  t.assert.True(x < 127)
+  t.assert.False(x < -128)
+end
+
+function constructTests.testShortCircuitLocals()
+  local yes, no, none, other = "y", false, nil, "o"
+  local a, b, c, d = 0, yes and other, no and other, none and other
+  t.assert.Eq(0, a)
+  t.assert.Eq("o", b)
+  t.assert.Eq(false, c)
+  t.assert.Eq(nil, d)
+  local e, f, g = yes or other, no or other, none or no
+  t.assert.Eq("y", e)
+  t.assert.Eq("o", f)
+  t.assert.Eq(false, g)
+  t.assert.Eq("o", no or none or other)
+  t.assert.Eq(false, yes and no and other)
+  yes = yes and other
+  t.assert.Eq("o", yes)
+end
+
+function constructTests.testConditionJumps()
+  local function pick(a, b)
+    if a and b then
+      return "and"
+    elseif a or b then
+      return "or"
+    elseif not a and not b then
+      return "neither"
+    end
+    return "unreachable"
+  end
+  t.assert.Eq("and", pick(1, 2))
+  t.assert.Eq("or", pick(nil, 2))
+  t.assert.Eq("or", pick(1, false))
+  t.assert.Eq("neither", pick(nil, false))
+
+  local nan = 0 / 0
+  local hit = false
+  if not (nan < 1) then hit = true end
+  t.assert.True(hit)
+
+  local s = "x"
+  local count = 0
+  if s ~= "y" then count = count + 1 end
+  if s == "x" then count = count + 1 end
+  if s ~= "x" then count = count + 100 end
+  if -3 < -1 and not (-1 < -3) then count = count + 1 end
+  t.assert.Eq(3, count)
+
+  local i, total = 0, 0
+  while i < 10 and total < 20 do
+    i = i + 1
+    total = total + i
+  end
+  t.assert.Eq(6, i)
+  t.assert.Eq(21, total)
+
+  i = 0
+  repeat
+    i = i + 1
+  until i >= 5 or i == -1
+  t.assert.Eq(5, i)
+end
+
+function constructTests.testCompareImmediateFloat()
+  local x = 1.5
+  t.assert.True(x < 2)
+  t.assert.False(x <= 1)
+  t.assert.False(x == 1)
+  t.assert.True(x == 1.5)
+end
+
+function constructTests.testConstOperandErrors()
+  local x = 1.5
+  t.assert.Error(function() return {} & 1 end, "attempt to perform bitwise operation on a table value")
+  t.assert.Error(function() return {} - 1 end, "attempt to perform arithmetic on a table value")
+  t.assert.Error(function() return x | 1 end, "has no integer representation")
+end
+
 function constructTests.testSillyLoops()
   -- should not hang or do anything silly
   repeat

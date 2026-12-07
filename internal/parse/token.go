@@ -227,6 +227,32 @@ var (
 		tokenFloorDivide:     bytecode.IDIV,
 		tokenExponent:        bytecode.POW,
 	}
+	tokenSwapCompare = map[tokenType]tokenType{
+		tokenLt: tokenGt,
+		tokenLe: tokenGe,
+		tokenGt: tokenLt,
+		tokenGe: tokenLe,
+	}
+	tokenToImmBytecodeOp = map[tokenType]bytecode.Op{
+		tokenLt: bytecode.LTI,
+		tokenLe: bytecode.LEI,
+		tokenGt: bytecode.GTI,
+		tokenGe: bytecode.GEI,
+		tokenEq: bytecode.EQI,
+		tokenNe: bytecode.EQI,
+	}
+	tokenToConstBytecodeOp = map[tokenType]bytecode.Op{
+		tokenBitwiseOrUnion:  bytecode.BORK,
+		tokenBitwiseNotOrXOr: bytecode.BXORK,
+		tokenBitwiseAnd:      bytecode.BANDK,
+		tokenAdd:             bytecode.ADDK,
+		tokenMinus:           bytecode.SUBK,
+		tokenMultiply:        bytecode.MULK,
+		tokenModulo:          bytecode.MODK,
+		tokenDivide:          bytecode.DIVK,
+		tokenFloorDivide:     bytecode.IDIVK,
+		tokenExponent:        bytecode.POWK,
+	}
 	tokenToMetaMethod = map[tokenType]MetaMethod{
 		tokenAdd:             MetaAdd,
 		tokenMinus:           MetaSub,

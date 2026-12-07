@@ -1037,24 +1037,19 @@ func (p *Parser) ifstat(fn *FnProto) error {
 			actingFn = NewFnProtoFrom(fn)
 		}
 
-		spCondition, err := p.discharge(actingFn, tk, condition)
+		falseJmps, err := p.condJump(actingFn, tk, condition, false)
 		if err != nil {
 			return err
 		}
-
-		p.code(actingFn, bytecode.IAB(bytecode.TEST, spCondition, 0))
-		iFalseJmp := p.code(actingFn, bytecode.Jump(0))
 		if err := p.block(actingFn); err != nil {
 			return err
 		}
-		iend := int16(len(actingFn.ByteCodes) - iFalseJmp)
 		if ptk, err := p.peek(); err != nil {
 			return err
 		} else if tk := ptk.Kind; (tk == tokenElse || tk == tokenElseif) && !isDeadBranch {
 			jmpTbl = append(jmpTbl, p.code(actingFn, bytecode.Jump(0)))
-			iend++
 		}
-		actingFn.ByteCodes[iFalseJmp] = bytecode.Jump(int32(iend - 1))
+		patchJumpsToHere(actingFn, falseJmps)
 	}
 
 	if ptk, err := p.peek(); err != nil {
@@ -1260,12 +1255,10 @@ func (p *Parser) whilestat(fn *FnProto) error {
 	} else if err = p.next(tokenDo); err != nil {
 		return err
 	}
-	spCondition, err := p.discharge(fn, tk, condition)
+	falseJmps, err := p.condJump(fn, tk, condition, false)
 	if err != nil {
 		return err
 	}
-	p.code(fn, bytecode.IAB(bytecode.TEST, spCondition, 0))
-	iFalseJmp := p.code(fn, bytecode.Jump(0))
 	p.beforeblock(fn)
 	if err := p.statList(fn); err != nil {
 		return err
@@ -1279,7 +1272,7 @@ func (p *Parser) whilestat(fn *FnProto) error {
 	}
 	iend := int16(len(fn.ByteCodes))
 	p.code(fn, bytecode.Jump(int32(-(iend-istart)-1)))
-	fn.ByteCodes[iFalseJmp] = bytecode.Jump(int32(iend - int16(iFalseJmp)))
+	patchJumpsToHere(fn, falseJmps)
 	return p.patchBreaksToHere(fn)
 }
 
@@ -1307,19 +1300,24 @@ func (p *Parser) repeatstat(fn *FnProto) error {
 	if err := p.patchContinuesToHere(fn); err != nil {
 		return err
 	}
-	spCondition, err := p.discharge(fn, tk, condition)
-	if err != nil {
-		return err
-	}
 	from := p.localsScope[len(p.localsScope)-1]
 	if slices.ContainsFunc(fn.Locals[from:], func(l *Local) bool { return l.upvalRef }) {
-		p.code(fn, bytecode.IAB(bytecode.TEST, spCondition, 1))
-		p.code(fn, bytecode.Jump(2))
+		exitJmps, err := p.condJump(fn, tk, condition, true)
+		if err != nil {
+			return err
+		}
 		p.code(fn, bytecode.IAB(bytecode.CLOSE, from, 0))
+		p.code(fn, bytecode.Jump(-int32(len(fn.ByteCodes)-istart+1)))
+		patchJumpsToHere(fn, exitJmps)
 	} else {
-		p.code(fn, bytecode.IAB(bytecode.TEST, spCondition, 0))
+		backJmps, err := p.condJump(fn, tk, condition, false)
+		if err != nil {
+			return err
+		}
+		for _, ijmp := range backJmps {
+			patchJumpTo(fn, ijmp, istart)
+		}
 	}
-	p.code(fn, bytecode.Jump(-int32(len(fn.ByteCodes)-istart+1)))
 	p.afterblock(fn)
 	return p.patchBreaksToHere(fn)
 }
@@ -2107,6 +2105,16 @@ func (p *Parser) dischargeTo(fn *FnProto, tk *token, exp expression, dst uint8) 
 	err := exp.discharge(p, fn, dst)
 	fn.stackPointer = dst + 1
 	return dst, p.parseErr(tk, err)
+}
+
+func (p *Parser) condJump(fn *FnProto, tk *token, exp expression, jumpIf bool) ([]int, error) {
+	dst := fn.stackPointer
+	if dst >= p.config.MaxRegs {
+		return nil, p.parseErr(tk, errors.New("too many registers"))
+	}
+	jmps, err := codeCondJump(p, fn, exp, dst, jumpIf, tk.LineInfo)
+	fn.stackPointer = dst + 1
+	return jmps, p.parseErr(tk, err)
 }
 
 func (p *Parser) code(fn *FnProto, inst uint32) int {

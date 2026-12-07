@@ -642,7 +642,7 @@ func TestVM_Eval(t *testing.T) {
 			desc: "TEST is false expecting false should not increment pc",
 			code: []uint32{
 				bytecode.IAB(bytecode.LOADFALSE, 0, 0),
-				bytecode.IAB(bytecode.TEST, 0, 0),
+				bytecode.Test(0, false),
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 				0xFFFFFFFF,
 			},
@@ -652,7 +652,7 @@ func TestVM_Eval(t *testing.T) {
 			desc: "TEST is true expecting false should increment pc",
 			code: []uint32{
 				bytecode.IAB(bytecode.LOADTRUE, 0, 0),
-				bytecode.IAB(bytecode.TEST, 0, 0),
+				bytecode.Test(0, false),
 				0xFFFFFFFF,
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 			},
@@ -662,7 +662,7 @@ func TestVM_Eval(t *testing.T) {
 			desc: "TEST is true expecting true should not increment pc",
 			code: []uint32{
 				bytecode.IAB(bytecode.LOADTRUE, 0, 0),
-				bytecode.IAB(bytecode.TEST, 0, 1),
+				bytecode.Test(0, true),
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 				0xFFFFFFFF,
 			},
@@ -672,7 +672,7 @@ func TestVM_Eval(t *testing.T) {
 			desc: "TEST is false expecting true should increment pc",
 			code: []uint32{
 				bytecode.IAB(bytecode.LOADFALSE, 0, 0),
-				bytecode.IAB(bytecode.TEST, 0, 1),
+				bytecode.Test(0, true),
 				0xFFFFFFFF,
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 			},
@@ -1151,6 +1151,26 @@ func TestVM_LoopClosures(t *testing.T) {
 		`)
 		assert.Equal(t, []any{int64(1), int64(2), int64(3)}, result)
 	})
+}
+
+func TestVM_Ternary(t *testing.T) {
+	t.Parallel()
+
+	fn, err := parse.Parse("test", strings.NewReader(`
+		local none, no, yes, i = nil, false, 0, 5
+		return none ? "t" : "f",
+			no ? "t" : "f",
+			yes ? "t" : "f",
+			(yes and not no) ? "t" : "f",
+			(i < 3) ? "t" : "f",
+			(none or yes) ? "t" : "f"
+	`), parse.ModeText, conf.New())
+	require.NoError(t, err)
+	vm, err := New(context.Background(), conf.New())
+	require.NoError(t, err)
+	result, err := vm.Eval(fn)
+	require.NoError(t, err)
+	assert.Equal(t, []any{"f", "f", "t", "t", "f", "t"}, result)
 }
 
 func TestVM_CallVarargLeak(t *testing.T) {

@@ -91,6 +91,20 @@ function tblTests.testTableSortDefault()
   table.sort(a)
   t.assert.Eq({ 1.1, 1.2, 1.3, 1.4, 1.5 }, a)
 
+  local maxint = math.maxinteger
+  a = { maxint, maxint - 2, maxint - 1 }
+  table.sort(a)
+  t.assert.True(a[1] == maxint - 2 and a[2] == maxint - 1 and a[3] == maxint)
+
+  local mt = {
+    __lt = function(l, r) return l.v < r.v end,
+  }
+  a = { setmetatable({ v = 3 }, mt), setmetatable({ v = 1 }, mt), setmetatable({ v = 2 }, mt) }
+  table.sort(a)
+  t.assert.Eq(1, a[1].v)
+  t.assert.Eq(2, a[2].v)
+  t.assert.Eq(3, a[3].v)
+
   t.assert.Error(function() table.sort(a, "nope") end, "bad argument #2 to 'table.sort'")
 end
 

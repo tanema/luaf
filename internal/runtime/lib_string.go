@@ -737,7 +737,7 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 		var flags uint32
 		i, flags = consumeFlags(tmpl, i)
 
-		fmtSpec := tmpl[fmtSpecStart:i]
+		fmtSpec := tmpl[fmtSpecStart:i:i]
 		fmtKind := tmpl[i]
 		switch tmpl[i] {
 		case 'c', 'd', 'i', 'u', 'o', 'x', 'X':
@@ -768,9 +768,13 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 			if _, err := fmt.Fprintf(&buf, string(fmtSpec)+string(fmtKind), toInt(arg)); err != nil {
 				return "", err
 			}
-		case 'a', 'A', 'e', 'E', 'f', 'g', 'G':
+		case 'a', 'A', 'e', 'E', 'f', 'F', 'g', 'G':
 			if !isNumber(arg) {
 				return "", fmt.Errorf("'%c', number expected, got %T", fmtKind, arg)
+			}
+			if str, isNonFinite := nonFiniteString(toFloat(arg)); isNonFinite {
+				buf.WriteString(formatNonFinite(fmtSpec, flags, fmtKind, str))
+				continue
 			}
 			switch fmtKind {
 			case 'a':
@@ -797,7 +801,20 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 				if _, err := fmt.Fprintf(&buf, string(fmtSpec)+string(fmtKind), targ); err != nil {
 					return "", err
 				}
-			case int64, float64, bool:
+			case float64:
+				literal := fmt.Sprint(targ)
+				switch {
+				case math.IsInf(targ, 1):
+					literal = "1e9999"
+				case math.IsInf(targ, -1):
+					literal = "-1e9999"
+				case math.IsNaN(targ):
+					literal = "(0/0)"
+				}
+				if _, err := fmt.Fprintf(&buf, string(fmtSpec)+"s", literal); err != nil {
+					return "", err
+				}
+			case int64, bool:
 				if _, err := fmt.Fprintf(&buf, string(fmtSpec)+"s", fmt.Sprint(targ)); err != nil {
 					return "", err
 				}
@@ -820,7 +837,7 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 					return "", err
 				}
 			default:
-				finalval = fmt.Sprint(targ)
+				finalval = ToString(targ)
 			}
 			if _, err := fmt.Fprintf(&buf, string(fmtSpec)+string(fmtKind), finalval); err != nil {
 				return "", err
@@ -843,6 +860,28 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 	}
 
 	return buf.String(), nil
+}
+
+// formatNonFinite formats inf and nan the way C printf does: sign flags and width
+// apply, while zero padding and precision are ignored.
+func formatNonFinite(fmtSpec []byte, flags uint32, fmtKind byte, str string) string {
+	if str[0] != '-' {
+		if flags&flagShowSign != 0 {
+			str = "+" + str
+		} else if flags&flagShowMinus != 0 {
+			str = " " + str
+		}
+	}
+	if fmtKind >= 'A' && fmtKind <= 'Z' {
+		str = strings.ToUpper(str)
+	}
+	widthSpec, _, _ := strings.Cut(strings.TrimLeft(string(fmtSpec[1:]), "-+ #0"), ".")
+	width, _ := strconv.Atoi(widthSpec)
+	pad := strings.Repeat(" ", max(0, width-len(str)))
+	if flags&flagLeftJust != 0 {
+		return str + pad
+	}
+	return pad + str
 }
 
 func consumeFlags(tmpl []byte, i int) (int, uint32) {

@@ -11,7 +11,7 @@ var randSource = rand.New(rand.NewSource(time.Now().Unix()))
 func createMathLib() *Table {
 	return &Table{
 		hashtable: map[any]any{
-			"huge":       float64(math.MaxFloat64),
+			"huge":       math.Inf(1),
 			"maxinteger": int64(math.MaxInt64),
 			"mininteger": int64(math.MinInt64),
 			"pi":         float64(math.Pi),

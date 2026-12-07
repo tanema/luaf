@@ -246,6 +246,12 @@ const (
 	// LEI less than equal with int.
 	// A sB k	if ((R[A] <= sB) ~= k) then pc++
 	LEI
+	// GTI greater than compare size with int.
+	// A sB k	if ((R[A] > sB) ~= k) then pc++
+	GTI
+	// GEI greater than equal with int.
+	// A sB k	if ((R[A] >= sB) ~= k) then pc++
+	GEI
 	// TEST Boolean test, with conditional jump.
 	// A k	if (not R[A] == k) then pc++
 	TEST
@@ -390,6 +396,8 @@ var opcodeToString = map[Op]string{
 	EQI:        "EQI",
 	LTI:        "LTI",
 	LEI:        "LEI",
+	GTI:        "GTI",
+	GEI:        "GEI",
 	RETURN0:    "RETURN0",
 	RETURN1:    "RETURN1",
 	TESTSET:    "TESTSET",

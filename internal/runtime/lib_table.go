@@ -300,10 +300,14 @@ func sortTableFunc(vm *VM, fn any, tbl []any) error {
 func sortTableDefault(vm *VM, tbl []any) error {
 	var err error
 	slices.SortFunc(tbl, func(l, r any) int {
-		if err == nil {
-			var i int
-			i, err = compareVal(vm, parse.MetaLe, l, r)
-			return i
+		if err != nil {
+			return 0
+		}
+		var less bool
+		if less, err = lessThan(vm, parse.MetaLt, l, r); err != nil || less {
+			return -1
+		} else if less, err = lessThan(vm, parse.MetaLt, r, l); err != nil || less {
+			return 1
 		}
 		return 0
 	})

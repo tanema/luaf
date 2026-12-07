@@ -92,21 +92,43 @@ func (interrupt *Interrupt) Error() string {
 }
 
 var bytecodeToMetaMethod = map[bytecode.Op]parse.MetaMethod{
-	bytecode.ADD:  parse.MetaAdd,
-	bytecode.SUB:  parse.MetaSub,
-	bytecode.MUL:  parse.MetaMul,
-	bytecode.DIV:  parse.MetaDiv,
-	bytecode.MOD:  parse.MetaMod,
-	bytecode.POW:  parse.MetaPow,
-	bytecode.IDIV: parse.MetaIDiv,
-	bytecode.BAND: parse.MetaBAnd,
-	bytecode.BOR:  parse.MetaBOr,
-	bytecode.BXOR: parse.MetaBXOr,
-	bytecode.SHL:  parse.MetaShl,
-	bytecode.SHR:  parse.MetaShr,
-	bytecode.SAR:  parse.MetaSar,
-	bytecode.UNM:  parse.MetaUNM,
-	bytecode.BNOT: parse.MetaBNot,
+	bytecode.ADD:   parse.MetaAdd,
+	bytecode.ADDI:  parse.MetaAdd,
+	bytecode.ADDK:  parse.MetaAdd,
+	bytecode.SUB:   parse.MetaSub,
+	bytecode.SUBK:  parse.MetaSub,
+	bytecode.MUL:   parse.MetaMul,
+	bytecode.MULK:  parse.MetaMul,
+	bytecode.DIV:   parse.MetaDiv,
+	bytecode.DIVK:  parse.MetaDiv,
+	bytecode.MOD:   parse.MetaMod,
+	bytecode.MODK:  parse.MetaMod,
+	bytecode.POW:   parse.MetaPow,
+	bytecode.POWK:  parse.MetaPow,
+	bytecode.IDIV:  parse.MetaIDiv,
+	bytecode.IDIVK: parse.MetaIDiv,
+	bytecode.BAND:  parse.MetaBAnd,
+	bytecode.BANDK: parse.MetaBAnd,
+	bytecode.BOR:   parse.MetaBOr,
+	bytecode.BORK:  parse.MetaBOr,
+	bytecode.BXOR:  parse.MetaBXOr,
+	bytecode.BXORK: parse.MetaBXOr,
+	bytecode.SHL:   parse.MetaShl,
+	bytecode.SHLI:  parse.MetaShl,
+	bytecode.SHR:   parse.MetaShr,
+	bytecode.SHRI:  parse.MetaShr,
+	bytecode.SAR:   parse.MetaSar,
+	bytecode.UNM:   parse.MetaUNM,
+	bytecode.BNOT:  parse.MetaBNot,
+	bytecode.EQ:    parse.MetaEq,
+	bytecode.EQI:   parse.MetaEq,
+	bytecode.EQK:   parse.MetaEq,
+	bytecode.LT:    parse.MetaLt,
+	bytecode.LE:    parse.MetaLe,
+	bytecode.LTI:   parse.MetaLt,
+	bytecode.LEI:   parse.MetaLe,
+	bytecode.GTI:   parse.MetaLt,
+	bytecode.GEI:   parse.MetaLe,
 }
 
 // New will create a new vm for evaluating. It will establish the initial stack,
@@ -359,42 +381,32 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			} else if err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val); err != nil {
 				goto VM_ERROR
 			}
-		case bytecode.ADDI:
+		case bytecode.ADDI, bytecode.SHLI, bytecode.SHRI:
 			bReg := bytecode.GetB(instruction)
 			bVal := vm.get(f, bReg, false)
 			cVal := bytecode.GetsC(instruction)
-			if !isNumber(bVal) {
+			mmethod := bytecodeToMetaMethod[op]
+			if ival, isInt := bVal.(int64); isInt {
+				err = vm.setStack(f.framePointer+bytecode.GetA(instruction), intArith(mmethod, ival, cVal))
+			} else {
 				var val any
-				if val, err = arithMetamethodOnly(vm, parse.MetaAdd, bVal, cVal); err != nil {
+				if val, err = arith(vm, mmethod, bVal, cVal); err != nil {
 					err = vm.annotate(f, bReg, err)
 					goto VM_ERROR
 				}
 				err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val)
-			} else {
-				err = vm.setStack(
-					f.framePointer+bytecode.GetA(instruction),
-					intArith(parse.MetaAdd, toInt(bVal), cVal),
-				)
 			}
-		case bytecode.ADDK:
+		case bytecode.ADDK, bytecode.SUBK, bytecode.MULK, bytecode.DIVK, bytecode.MODK, bytecode.POWK,
+			bytecode.IDIVK, bytecode.BANDK, bytecode.BORK, bytecode.BXORK:
 			bReg := bytecode.GetB(instruction)
 			bVal := vm.get(f, bReg, false)
 			cVal := f.fn.GetConst(bytecode.GetC(instruction))
-			if !isNumber(bVal) {
-				var val any
-				if val, err = arithMetamethodOnly(vm, parse.MetaAdd, bVal, cVal); err != nil {
-					err = vm.annotate(f, bReg, err)
-					goto VM_ERROR
-				}
-				err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val)
-			} else {
-				var val any
-				if val, err = arith(vm, parse.MetaAdd, bVal, cVal); err != nil {
-					err = vm.annotate(f, bReg, err)
-					goto VM_ERROR
-				}
-				err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val)
+			var val any
+			if val, err = arith(vm, bytecodeToMetaMethod[op], bVal, cVal); err != nil {
+				err = vm.annotate(f, bReg, err)
+				goto VM_ERROR
 			}
+			err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val)
 		case bytecode.NOT:
 			val := !toBool(vm.get(f, bytecode.GetB(instruction), bytecode.GetK(instruction)))
 			err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val)
@@ -443,31 +455,58 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			} else if isEq != expected {
 				f.pc++
 			}
-		case bytecode.LT:
+		case bytecode.EQI:
 			expected := bytecode.GetA(instruction) != 0
-			bVal := vm.get(f, bytecode.GetB(instruction), false)
-			cVal := vm.get(f, bytecode.GetC(instruction), false)
-			var res int
-			if res, err = compareVal(vm, parse.MetaLt, bVal, cVal); err != nil {
+			lVal := vm.get(f, bytecode.GetB(instruction), false)
+			rVal := bytecode.GetsC(instruction)
+			var isEq bool
+			if isEq, err = eq(vm, lVal, rVal); err != nil {
 				goto VM_ERROR
-			} else if isMatch := res < 0; isMatch != expected {
+			} else if isEq != expected {
 				f.pc++
 			}
-		case bytecode.LE:
+		case bytecode.EQK:
 			expected := bytecode.GetA(instruction) != 0
-			bVal := vm.get(f, bytecode.GetB(instruction), false)
-			cVal := vm.get(f, bytecode.GetC(instruction), false)
-			var res int
-			if res, err = compareVal(vm, parse.MetaLe, bVal, cVal); err != nil {
+			lVal := vm.get(f, bytecode.GetB(instruction), false)
+			rVal := f.fn.GetConst(bytecode.GetC(instruction))
+			var isEq bool
+			if isEq, err = eq(vm, lVal, rVal); err != nil {
 				goto VM_ERROR
-			} else if isMatch := res <= 0; isMatch != expected {
+			} else if isEq != expected {
+				f.pc++
+			}
+		case bytecode.LT, bytecode.LTI, bytecode.LE, bytecode.LEI, bytecode.GTI, bytecode.GEI:
+			expected := bytecode.GetA(instruction) != 0
+			lVal := vm.get(f, bytecode.GetB(instruction), false)
+			var rVal any
+			if op == bytecode.LT || op == bytecode.LE {
+				rVal = vm.get(f, bytecode.GetC(instruction), false)
+			} else {
+				rVal = bytecode.GetsC(instruction)
+			}
+			if op == bytecode.GTI || op == bytecode.GEI {
+				lVal, rVal = rVal, lVal
+			}
+			var isMatch bool
+			if isMatch, err = lessThan(vm, bytecodeToMetaMethod[op], lVal, rVal); err != nil {
+				goto VM_ERROR
+			} else if isMatch != expected {
 				f.pc++
 			}
 		case bytecode.TEST:
-			expected := bytecode.GetB(instruction) != 0
+			expected := bytecode.GetK(instruction)
 			actual := toBool(vm.get(f, bytecode.GetA(instruction), false))
 			if expected != actual {
 				f.pc++
+			}
+		case bytecode.TESTSET:
+			dst := f.framePointer + bytecode.GetA(instruction)
+			bVal := vm.get(f, bytecode.GetB(instruction), false)
+			expected := bytecode.GetK(instruction)
+			if expected != toBool(bVal) {
+				f.pc++
+			} else {
+				err = vm.setStack(dst, bVal)
 			}
 		case bytecode.LEN:
 			val := vm.get(f, bytecode.GetB(instruction), bytecode.GetK(instruction))
@@ -1135,7 +1174,7 @@ func (vm *VM) delegateMetamethodBinop(op parse.MetaMethod, lval, rval any) (bool
 		ret, err := vm.call(method, []any{lval, rval})
 		return true, ret, annotateMetamethodErr(op, err)
 	} else if method := findMetavalue(op, rval); method != nil {
-		ret, err := vm.call(method, []any{rval, lval})
+		ret, err := vm.call(method, []any{lval, rval})
 		return true, ret, annotateMetamethodErr(op, err)
 	}
 	return false, nil, nil

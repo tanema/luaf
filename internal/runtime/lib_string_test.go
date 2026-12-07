@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,6 +60,29 @@ func TestFormatString(t *testing.T) {
 		{pattern: "%q", val: nil, output: types.NameNil},
 		{pattern: "%s", val: nil, output: types.NameNil},
 		{pattern: "abc\xC3def %d", val: int64(5), output: "abc\xC3def 5"},
+		{pattern: "%f|", val: float64(1.5), output: "1.5|"},
+		{pattern: "%f", val: math.Inf(1), output: "inf"},
+		{pattern: "%f", val: math.Inf(-1), output: "-inf"},
+		{pattern: "%f", val: math.NaN(), output: "nan"},
+		{pattern: "%f", val: math.Copysign(math.NaN(), -1), output: "-nan"},
+		{pattern: "%.2f", val: math.Inf(1), output: "inf"},
+		{pattern: "%g", val: math.Inf(-1), output: "-inf"},
+		{pattern: "%e", val: math.Inf(1), output: "inf"},
+		{pattern: "%a", val: math.Inf(1), output: "inf"},
+		{pattern: "%E", val: math.Inf(1), output: "INF"},
+		{pattern: "%G", val: math.NaN(), output: "NAN"},
+		{pattern: "%F", val: math.Inf(-1), output: "-INF"},
+		{pattern: "%+f", val: math.Inf(1), output: "+inf"},
+		{pattern: "% f", val: math.Inf(1), output: " inf"},
+		{pattern: "%+f", val: math.Inf(-1), output: "-inf"},
+		{pattern: "%6f", val: math.Inf(1), output: "   inf"},
+		{pattern: "%-6f|", val: math.Inf(1), output: "inf   |"},
+		{pattern: "%06.2f", val: math.Inf(-1), output: "  -inf"},
+		{pattern: "%s", val: math.Inf(1), output: "inf"},
+		{pattern: "%s", val: math.NaN(), output: "nan"},
+		{pattern: "%q", val: math.Inf(1), output: "1e9999"},
+		{pattern: "%q", val: math.Inf(-1), output: "-1e9999"},
+		{pattern: "%q", val: math.NaN(), output: "(0/0)"},
 	}
 
 	vm, err := New(context.Background(), conf.New())

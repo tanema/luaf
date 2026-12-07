@@ -1,6 +1,7 @@
 package parse
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -179,16 +180,15 @@ func (ex *exNil) discharge(_ *Parser, fn *FnProto, dst uint8) error {
 func (ex *exNil) inferType() types.Definition { return types.Nil }
 
 func (ex *exTernary) discharge(p *Parser, fn *FnProto, dst uint8) error {
-	if err := ex.question.discharge(p, fn, dst); err != nil {
+	falseJmps, err := codeCondJump(p, fn, ex.question, dst, false, ex.LineInfo)
+	if err != nil {
 		return err
 	}
-	fn.code(bytecode.IAB(bytecode.TEST, dst, 0), ex.LineInfo)
-	falseJmp := fn.code(bytecode.Jump(0), ex.LineInfo)
 	if err := ex.onTrue.discharge(p, fn, dst); err != nil {
 		return err
 	}
 	trueJmp := fn.code(bytecode.Jump(0), ex.LineInfo)
-	patchJumpToHere(fn, falseJmp)
+	patchJumpsToHere(fn, falseJmps)
 	if err := ex.onFalse.discharge(p, fn, dst); err != nil {
 		return err
 	}
@@ -441,45 +441,35 @@ func codeJumpIfNil(fn *FnProto, src, scratch uint8, linfo LineInfo) int {
 }
 
 func patchJumpToHere(fn *FnProto, ijmp int) {
-	fn.ByteCodes[ijmp] = bytecode.Jump(int32(len(fn.ByteCodes) - ijmp - 1))
+	patchJumpTo(fn, ijmp, len(fn.ByteCodes))
+}
+
+func patchJumpsToHere(fn *FnProto, ijmps []int) {
+	for _, ijmp := range ijmps {
+		patchJumpToHere(fn, ijmp)
+	}
+}
+
+func patchJumpTo(fn *FnProto, ijmp, target int) {
+	fn.ByteCodes[ijmp] = bytecode.Jump(int32(target - ijmp - 1))
 }
 
 func (ex *exIndex) inferType() types.Definition { return ex.typeDefn }
 
 func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 	switch ex.operand {
-	case tokenBitwiseOrUnion, tokenBitwiseNotOrXOr, tokenBitwiseAnd, tokenShiftLeft, tokenShiftRight, tokenArithShiftRight,
-		tokenModulo, tokenDivide, tokenFloorDivide, tokenExponent, tokenMinus, tokenMultiply:
-		if err := ex.dischargeBoth(p, fn, dst); err != nil {
-			return err
-		}
-		fn.code(bytecode.IABC(tokenToBytecodeOp[ex.operand], dst, dst, dst+1, false), ex.LineInfo)
-	case tokenAdd:
-		// only one should be a constant int or float otherwise this op would have already been folded
-		// try to optimize to ADDI or ADDK
-		if exIsNum(ex.exprs[0]) || exIsNum(ex.exprs[1]) {
-			num, other := ex.exprs[0], ex.exprs[1]
-			if !exIsNum(ex.exprs[0]) && exIsNum(ex.exprs[1]) {
-				num, other = ex.exprs[1], ex.exprs[0]
-			}
-
+	case tokenShiftLeft, tokenShiftRight:
+		if exIsNum(ex.exprs[1]) {
+			other, num := ex.exprs[0], ex.exprs[1]
 			if nval, ok := num.(*exInteger); ok && nval.val >= math.MinInt8 && nval.val <= math.MaxInt8 {
 				if err := other.discharge(p, fn, dst); err != nil {
 					return err
 				}
-				fn.code(bytecode.IABsC(bytecode.ADDI, dst, dst, int8(nval.val), false), ex.LineInfo)
-				return nil
-			} else if len(fn.Constants) < math.MaxUint8-1 {
-				if err := other.discharge(p, fn, dst); err != nil {
-					return err
+				if ex.operand == tokenShiftLeft {
+					fn.code(bytecode.IABsC(bytecode.SHLI, dst, dst, int8(nval.val), false), ex.LineInfo)
+				} else {
+					fn.code(bytecode.IABsC(bytecode.SHRI, dst, dst, int8(nval.val), false), ex.LineInfo)
 				}
-
-				kval, _ := exIsConst(num)
-				kaddr, err := fn.addConst(p, kval)
-				if err != nil {
-					return err
-				}
-				fn.code(bytecode.IABC(bytecode.ADDK, dst, dst, uint8(kaddr), true), ex.LineInfo)
 				return nil
 			}
 		}
@@ -487,36 +477,62 @@ func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 		if err := ex.dischargeBoth(p, fn, dst); err != nil {
 			return err
 		}
-		fn.code(bytecode.IABC(bytecode.ADD, dst, dst, dst+1, false), ex.LineInfo)
-	case tokenLt, tokenLe, tokenEq:
+		fn.code(bytecode.IABC(tokenToBytecodeOp[ex.operand], dst, dst, dst+1, false), ex.LineInfo)
+	case tokenArithShiftRight:
 		if err := ex.dischargeBoth(p, fn, dst); err != nil {
 			return err
 		}
-		fn.code(bytecode.IABC(tokenToBytecodeOp[ex.operand], 0, dst, dst+1, false), ex.LineInfo) // if false skip next
-		fn.code(bytecode.IAB(bytecode.LFALSESKIP, dst, 0), ex.LineInfo)                          // set false don't skip next
-		fn.code(bytecode.True(dst), ex.LineInfo)                                                 // set true then skip next
-	case tokenNe:
+		fn.code(bytecode.IABC(tokenToBytecodeOp[ex.operand], dst, dst, dst+1, false), ex.LineInfo)
+	case tokenAdd, tokenMultiply, tokenDivide, tokenMinus, tokenFloorDivide, tokenModulo,
+		tokenExponent, tokenBitwiseAnd, tokenBitwiseOrUnion, tokenBitwiseNotOrXOr:
+		if exIsNum(ex.exprs[1]) {
+			other, num := ex.exprs[0], ex.exprs[1]
+			if ex.operand == tokenAdd {
+				if nval, ok := num.(*exInteger); ok && nval.val >= math.MinInt8 && nval.val <= math.MaxInt8 {
+					if err := other.discharge(p, fn, dst); err != nil {
+						return err
+					}
+					fn.code(bytecode.IABsC(bytecode.ADDI, dst, dst, int8(nval.val), false), ex.LineInfo)
+					return nil
+				}
+			}
+
+			if kval, isConst := exIsConst(num); isConst && len(fn.Constants) < math.MaxUint8-1 {
+				if err := other.discharge(p, fn, dst); err != nil {
+					return err
+				}
+
+				kaddr, err := fn.addConst(p, kval)
+				if err != nil {
+					return err
+				}
+
+				fn.code(bytecode.IABC(tokenToConstBytecodeOp[ex.operand], dst, dst, uint8(kaddr), true), ex.LineInfo)
+				return nil
+			}
+		}
+
 		if err := ex.dischargeBoth(p, fn, dst); err != nil {
 			return err
 		}
-		fn.code(bytecode.IABC(bytecode.EQ, 1, dst, dst+1, false), ex.LineInfo) // if not eq skip next
-		fn.code(bytecode.IAB(bytecode.LFALSESKIP, dst, 0), ex.LineInfo)        // set false don't skip next
-		fn.code(bytecode.True(dst), ex.LineInfo)                               // set true then skip next
-	case tokenAnd:
-		if err := ex.exprs[0].discharge(p, fn, dst); err != nil {
+
+		fn.code(bytecode.IABC(tokenToBytecodeOp[ex.operand], dst, dst, dst+1, false), ex.LineInfo)
+	case tokenLt, tokenLe, tokenGt, tokenGe, tokenEq, tokenNe:
+		if err := ex.codeCompare(p, fn, dst, false); err != nil {
 			return err
 		}
-		fn.code(bytecode.IAB(bytecode.TEST, dst, 0), ex.LineInfo)
-		ijmp := fn.code(bytecode.Jump(0), ex.LineInfo)
-		if err := ex.exprs[1].discharge(p, fn, dst); err != nil {
-			return err
+		fn.code(bytecode.IAB(bytecode.LFALSESKIP, dst, 0), ex.LineInfo) // set false don't skip next
+		fn.code(bytecode.True(dst), ex.LineInfo)                        // set true then skip next
+	case tokenAnd, tokenOr:
+		isOr := ex.operand == tokenOr
+		if lvar, isVar := ex.exprs[0].(*exVariable); isVar && lvar.local && lvar.address != dst {
+			fn.code(bytecode.TestSet(dst, lvar.address, isOr), ex.LineInfo)
+		} else {
+			if err := ex.exprs[0].discharge(p, fn, dst); err != nil {
+				return err
+			}
+			fn.code(bytecode.Test(dst, isOr), ex.LineInfo)
 		}
-		patchJumpToHere(fn, ijmp)
-	case tokenOr:
-		if err := ex.exprs[0].discharge(p, fn, dst); err != nil {
-			return err
-		}
-		fn.code(bytecode.IAB(bytecode.TEST, dst, 1), ex.LineInfo)
 		ijmp := fn.code(bytecode.Jump(0), ex.LineInfo)
 		if err := ex.exprs[1].discharge(p, fn, dst); err != nil {
 			return err
@@ -544,6 +560,132 @@ func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 		panic(fmt.Sprintf("unknown binop %s", ex.operand))
 	}
 	return nil
+}
+
+// codeCompare emits a comparison that executes the next instruction only when
+// the comparison result equals expected, and skips it otherwise.
+func (ex *exInfixOp) codeCompare(p *Parser, fn *FnProto, dst uint8, expected bool) error {
+	if ex.operand == tokenNe {
+		expected = !expected
+	}
+	var a uint8
+	if expected {
+		a = 1
+	}
+
+	operand, other, num := ex.operand, ex.exprs[0], ex.exprs[1]
+	isEquality := operand == tokenEq || operand == tokenNe
+	if swapped, isOrder := tokenSwapCompare[operand]; isOrder && exIsImmInt(other) && !exIsImmInt(num) {
+		operand, other, num = swapped, num, other
+	} else if _, lconst := exIsConst(other); isEquality && lconst {
+		if _, rconst := exIsConst(num); !rconst {
+			other, num = num, other
+		}
+	}
+
+	if exIsImmInt(num) {
+		src, err := dischargeToReg(p, fn, other, dst)
+		if err != nil {
+			return err
+		}
+		imm := int8(num.(*exInteger).val)
+		fn.code(bytecode.IABsC(tokenToImmBytecodeOp[operand], a, src, imm, false), ex.LineInfo)
+		return nil
+	}
+
+	if kval, isConst := exIsConst(num); isConst && isEquality && len(fn.Constants) < math.MaxUint8-1 {
+		src, err := dischargeToReg(p, fn, other, dst)
+		if err != nil {
+			return err
+		}
+		kaddr, err := fn.addConst(p, kval)
+		if err != nil {
+			return err
+		}
+		fn.code(bytecode.IABC(bytecode.EQK, a, src, uint8(kaddr), true), ex.LineInfo)
+		return nil
+	}
+
+	lsrc, err := dischargeToReg(p, fn, other, dst)
+	if err != nil {
+		return err
+	}
+	rsrc, err := dischargeToReg(p, fn, num, dst+1)
+	if err != nil {
+		return err
+	}
+	if operand == tokenGt || operand == tokenGe {
+		operand, lsrc, rsrc = tokenSwapCompare[operand], rsrc, lsrc
+	}
+	op := tokenToBytecodeOp[operand]
+	if operand == tokenNe {
+		op = bytecode.EQ
+	}
+	fn.code(bytecode.IABC(op, a, lsrc, rsrc, false), ex.LineInfo)
+	return nil
+}
+
+func exIsImmInt(ex expression) bool {
+	ival, isInt := ex.(*exInteger)
+	return isInt && ival.val >= math.MinInt8 && ival.val <= math.MaxInt8
+}
+
+func dischargeToReg(p *Parser, fn *FnProto, ex expression, dst uint8) (uint8, error) {
+	if lvar, isVar := ex.(*exVariable); isVar && lvar.local {
+		return lvar.address, nil
+	}
+	return dst, ex.discharge(p, fn, dst)
+}
+
+// codeCondJump emits code that jumps when the truthiness of ex equals jumpIf and
+// falls through otherwise. It returns the indexes of the jumps that still need
+// to be patched to their destination.
+func codeCondJump(p *Parser, fn *FnProto, ex expression, dst uint8, jumpIf bool, linfo LineInfo) ([]int, error) {
+	switch tex := ex.(type) {
+	case *exBool, *exNil, *exString, *exInteger, *exFloat:
+		if exIsTruthyConst(tex) == jumpIf {
+			return []int{fn.code(bytecode.Jump(0), linfo)}, nil
+		}
+		return nil, nil
+	case *exUnaryOp:
+		if tex.op == bytecode.NOT {
+			return codeCondJump(p, fn, tex.val, dst, !jumpIf, linfo)
+		}
+	case *exInfixOp:
+		switch tex.operand {
+		case tokenLt, tokenLe, tokenGt, tokenGe, tokenEq, tokenNe:
+			if err := tex.codeCompare(p, fn, dst, jumpIf); err != nil {
+				return nil, err
+			}
+			return []int{fn.code(bytecode.Jump(0), tex.LineInfo)}, nil
+		case tokenAnd, tokenOr:
+			sharedJump := (tex.operand == tokenOr) == jumpIf
+			leftJumpIf := jumpIf
+			if !sharedJump {
+				leftJumpIf = !jumpIf
+			}
+			left, err := codeCondJump(p, fn, tex.exprs[0], dst, leftJumpIf, linfo)
+			if err != nil {
+				return nil, err
+			}
+			right, err := codeCondJump(p, fn, tex.exprs[1], dst, jumpIf, linfo)
+			if err != nil {
+				return nil, err
+			}
+			if sharedJump {
+				return append(left, right...), nil
+			}
+			patchJumpsToHere(fn, left)
+			return right, nil
+		}
+	}
+
+	src, err := dischargeToReg(p, fn, ex, dst)
+	if err != nil {
+		return nil, err
+	}
+	fn.code(bytecode.Test(src, jumpIf), linfo)
+	return []int{fn.code(bytecode.Jump(0), linfo)}, nil
 }
 
 func (ex *exInfixOp) dischargeBoth(p *Parser, fn *FnProto, dst uint8) error {
@@ -616,18 +758,8 @@ func (ex *exInfixOp) inferType() types.Definition {
 // in the math, and simplify the math to just loading constants instead of repeatedly
 // doing the math in the vm.
 func constFold(ex *exInfixOp) expression {
-	// swap operands and simply call lt instead of gt
-	switch ex.operand {
-	case tokenGt:
-		ex.operand = tokenLt
-		ex.exprs[0], ex.exprs[1] = ex.exprs[1], ex.exprs[0]
-	case tokenGe:
-		ex.operand = tokenLe
-		ex.exprs[0], ex.exprs[1] = ex.exprs[1], ex.exprs[0]
-	}
-
 	if ex.operand == tokenConcat {
-		if exIsStringOrNumber(ex.exprs[0]) && exIsStringOrNumber(ex.exprs[1]) {
+		if exIsConcatFoldable(ex.exprs[0]) && exIsConcatFoldable(ex.exprs[1]) {
 			return &exString{val: exToString(ex.exprs[0]) + exToString(ex.exprs[1]), LineInfo: ex.LineInfo}
 		} else if infix, isInfix := ex.exprs[1].(*exInfixOp); isInfix && infix.operand == tokenConcat {
 			infix.exprs = append([]expression{ex.exprs[0]}, infix.exprs...)
@@ -654,14 +786,8 @@ func constFold(ex *exInfixOp) expression {
 			return ex
 		case tokenDivide, tokenExponent:
 			return foldFloatArith(ex)
-		case tokenEq:
-			return &exBool{val: exToFloat(ex.exprs[0]) == exToFloat(ex.exprs[1]), LineInfo: ex.LineInfo}
-		case tokenNe:
-			return &exBool{val: exToFloat(ex.exprs[0]) != exToFloat(ex.exprs[1]), LineInfo: ex.LineInfo}
-		case tokenLt:
-			return &exBool{val: exToFloat(ex.exprs[0]) < exToFloat(ex.exprs[1]), LineInfo: ex.LineInfo}
-		case tokenLe:
-			return &exBool{val: exToFloat(ex.exprs[0]) <= exToFloat(ex.exprs[1]), LineInfo: ex.LineInfo}
+		case tokenEq, tokenNe, tokenLt, tokenLe, tokenGt, tokenGe:
+			return foldCompare(ex)
 		case tokenAnd:
 			return ex.exprs[1]
 		case tokenOr:
@@ -680,6 +806,46 @@ func constFold(ex *exInfixOp) expression {
 		return &exBool{val: exToString(ex.exprs[0]) != exToString(ex.exprs[1]), LineInfo: ex.LineInfo}
 	}
 	return ex
+}
+
+func foldCompare(ex *exInfixOp) expression {
+	lint, lIsInt := ex.exprs[0].(*exInteger)
+	rint, rIsInt := ex.exprs[1].(*exInteger)
+	var order int
+	switch {
+	case lIsInt && rIsInt:
+		order = cmp.Compare(lint.val, rint.val)
+	case (lIsInt && !exIntFitsFloat(lint.val)) || (rIsInt && !exIntFitsFloat(rint.val)):
+		return ex
+	default:
+		lval, rval := exToFloat(ex.exprs[0]), exToFloat(ex.exprs[1])
+		if math.IsNaN(lval) || math.IsNaN(rval) {
+			return &exBool{val: ex.operand == tokenNe, LineInfo: ex.LineInfo}
+		}
+		order = cmp.Compare(lval, rval)
+	}
+
+	var val bool
+	switch ex.operand {
+	case tokenEq:
+		val = order == 0
+	case tokenNe:
+		val = order != 0
+	case tokenLt:
+		val = order < 0
+	case tokenLe:
+		val = order <= 0
+	case tokenGt:
+		val = order > 0
+	case tokenGe:
+		val = order >= 0
+	}
+	return &exBool{val: val, LineInfo: ex.LineInfo}
+}
+
+func exIntFitsFloat(i int64) bool {
+	const maxExactFloatInt = 1 << 53
+	return i >= -maxExactFloatInt && i <= maxExactFloatInt
 }
 
 func foldIntArith(ex *exInfixOp) expression {
@@ -752,9 +918,6 @@ func foldFloatArith(ex *exInfixOp) expression {
 	case MetaMul:
 		return &exFloat{val: lval * rval, LineInfo: ex.LineInfo}
 	case MetaDiv:
-		if rval == 0 {
-			return &exFloat{val: math.Inf(1), LineInfo: ex.LineInfo}
-		}
 		return &exFloat{val: lval / rval, LineInfo: ex.LineInfo}
 	case MetaPow:
 		return &exFloat{val: math.Pow(lval, rval), LineInfo: ex.LineInfo}
@@ -813,7 +976,10 @@ func unaryExpression(tk *token, valDesc expression) expression {
 	}
 }
 
-func exIsStringOrNumber(ex expression) bool {
+func exIsConcatFoldable(ex expression) bool {
+	if fval, isFloat := ex.(*exFloat); isFloat {
+		return !math.IsInf(fval.val, 0) && !math.IsNaN(fval.val)
+	}
 	return exIsString(ex) || exIsNum(ex)
 }
 
@@ -901,6 +1067,17 @@ func dischargeMaybeConst(p *Parser, fn *FnProto, ex expression, dst uint8) (uint
 		}
 	}
 	return dst, false, ex.discharge(p, fn, dst)
+}
+
+func exIsTruthyConst(expr expression) bool {
+	switch ex := expr.(type) {
+	case *exNil:
+		return false
+	case *exBool:
+		return ex.val
+	default:
+		return true
+	}
 }
 
 func exIsConst(expr expression) (any, bool) {

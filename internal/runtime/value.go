@@ -222,11 +222,29 @@ func ToString(val any) string {
 	case int64:
 		return strconv.FormatInt(tin, 10)
 	case float64:
+		if str, isNonFinite := nonFiniteString(tin); isNonFinite {
+			return str
+		}
 		return fmt.Sprintf("%v", tin)
 	case fmt.Stringer:
 		return tin.String()
 	default:
 		return fmt.Sprintf("Unknown value type: %v", val)
+	}
+}
+
+func nonFiniteString(val float64) (string, bool) {
+	switch {
+	case math.IsInf(val, 1):
+		return "inf", true
+	case math.IsInf(val, -1):
+		return "-inf", true
+	case math.IsNaN(val) && math.Signbit(val):
+		return "-nan", true
+	case math.IsNaN(val):
+		return "nan", true
+	default:
+		return "", false
 	}
 }
 
@@ -314,18 +332,6 @@ func arith(vm *VM, op parse.MetaMethod, lval, rval any) (any, error) {
 		return res[0], nil
 	}
 	return nil, errors.New("error object is a nil value")
-}
-
-func arithMetamethodOnly(vm *VM, op parse.MetaMethod, lval, rval any) (any, error) {
-	didDelegate, res, err := vm.delegateMetamethodBinop(op, lval, rval)
-	if err != nil {
-		return nil, err
-	} else if !didDelegate {
-		return nil, fmt.Errorf("attempt to perform arithmetic on a %v value", nameOfType(lval))
-	} else if len(res) > 0 {
-		return res[0], nil
-	}
-	return nil, nil
 }
 
 func toIntExact(val any) (int64, bool) {
@@ -425,9 +431,6 @@ func floatArith(op parse.MetaMethod, lval, rval float64) float64 {
 	case parse.MetaMul:
 		return lval * rval
 	case parse.MetaDiv:
-		if rval == 0 {
-			return math.Inf(1)
-		}
 		return lval / rval
 	case parse.MetaPow:
 		return math.Pow(lval, rval)
@@ -455,7 +458,7 @@ func eq(vm *VM, lVal, rVal any) (bool, error) {
 		}
 		return tlval == rstr, nil
 	case int64, float64:
-		return toFloat(lVal) == toFloat(rVal), nil
+		return isNumber(rVal) && numEq(lVal, rVal), nil
 	case bool:
 		rbool, ok := rVal.(bool)
 		if !ok {
@@ -495,26 +498,92 @@ func eq(vm *VM, lVal, rVal any) (bool, error) {
 	}
 }
 
-func compareVal(vm *VM, op parse.MetaMethod, lVal, rVal any) (int, error) {
+// lessThan evaluates lVal < rVal when op is MetaLt and lVal <= rVal when op is MetaLe.
+func lessThan(vm *VM, op parse.MetaMethod, lVal, rVal any) (bool, error) {
+	orEqual := op == parse.MetaLe
 	if isNumber(lVal) && isNumber(rVal) {
-		vA, vB := toFloat(lVal), toFloat(rVal)
-		if vA < vB {
-			return -1, nil
-		} else if vA > vB {
-			return 1, nil
-		}
-		return 0, nil
+		return numLess(lVal, rVal, orEqual), nil
 	} else if isString(lVal) && isString(rVal) {
-		strA, strB := lVal.(string), rVal.(string)
-		return strings.Compare(strA, strB), nil
-	} else if didDelegate, res, err := vm.delegateMetamethodBinop(op, lVal, rVal); err != nil {
-		return 0, err
-	} else if !didDelegate {
-		return 0, compareErr(lVal, rVal)
-	} else if len(res) > 0 && toBool(res[0]) {
-		return -1, nil
+		cmp := strings.Compare(lVal.(string), rVal.(string))
+		return cmp < 0 || (orEqual && cmp == 0), nil
 	}
-	return 1, nil
+	didDelegate, res, err := vm.delegateMetamethodBinop(op, lVal, rVal)
+	if err != nil {
+		return false, err
+	} else if !didDelegate {
+		return false, compareErr(lVal, rVal)
+	}
+	return len(res) > 0 && toBool(res[0]), nil
+}
+
+const maxExactFloatInt = 1 << 53
+
+func intFitsFloat(i int64) bool {
+	return i >= -maxExactFloatInt && i <= maxExactFloatInt
+}
+
+func numEq(lVal, rVal any) bool {
+	switch lnum := lVal.(type) {
+	case int64:
+		if rint, isInt := rVal.(int64); isInt {
+			return lnum == rint
+		}
+		rint, exact := toIntExact(rVal)
+		return exact && lnum == rint
+	case float64:
+		if rfloat, isFloat := rVal.(float64); isFloat {
+			return lnum == rfloat
+		}
+		lint, exact := toIntExact(lnum)
+		return exact && lint == rVal.(int64)
+	}
+	return false
+}
+
+func numLess(lVal, rVal any, orEqual bool) bool {
+	lint, lIsInt := lVal.(int64)
+	rint, rIsInt := rVal.(int64)
+	switch {
+	case lIsInt && rIsInt:
+		return lint < rint || (orEqual && lint == rint)
+	case lIsInt:
+		return intLessFloat(lint, rVal.(float64), orEqual)
+	case rIsInt:
+		return floatLessInt(lVal.(float64), rint, orEqual)
+	default:
+		lfloat, rfloat := lVal.(float64), rVal.(float64)
+		return lfloat < rfloat || (orEqual && lfloat == rfloat)
+	}
+}
+
+func intLessFloat(i int64, f float64, orEqual bool) bool {
+	if intFitsFloat(i) {
+		fi := float64(i)
+		return fi < f || (orEqual && fi == f)
+	}
+	round := math.Ceil
+	if orEqual {
+		round = math.Floor
+	}
+	if fi, ok := toIntExact(round(f)); ok {
+		return i < fi || (orEqual && i == fi)
+	}
+	return f > 0
+}
+
+func floatLessInt(f float64, i int64, orEqual bool) bool {
+	if intFitsFloat(i) {
+		fi := float64(i)
+		return f < fi || (orEqual && f == fi)
+	}
+	round := math.Floor
+	if orEqual {
+		round = math.Ceil
+	}
+	if fi, ok := toIntExact(round(f)); ok {
+		return fi < i || (orEqual && fi == i)
+	}
+	return f < 0
 }
 
 func compareErr(lVal, rVal any) error {
