@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1260,4 +1261,35 @@ func TestEnsureSize(t *testing.T) {
 	ensureSize(&a, 5)
 	assert.Len(t, a, 6)
 	a[5] = "did it"
+}
+
+func TestVM_CancelInterruptsRunningCode(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		"while true do end",
+		"coroutine.wrap(function() while true do end end)()",
+	} {
+		t.Run(src, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			vm, err := New(ctx, conf.New())
+			require.NoError(t, err)
+			fn, err := parse.Parse("test", strings.NewReader(src), parse.ModeText, conf.New())
+			require.NoError(t, err)
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := vm.Eval(fn)
+				done <- err
+			}()
+			cancel()
+			select {
+			case err := <-done:
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "vm interrupted")
+			case <-time.After(5 * time.Second):
+				t.Fatal("eval was not interrupted by cancelling the context")
+			}
+		})
+	}
 }

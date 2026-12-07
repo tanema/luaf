@@ -495,7 +495,7 @@ func eq(vm *VM, lVal, rVal any) (bool, error) {
 		if !ok {
 			return false, nil
 		}
-		return tlval.val == rcls.val, nil
+		return tlval == rcls, nil
 	case *GoFunc:
 		rfn, ok := rVal.(*GoFunc)
 		if !ok {

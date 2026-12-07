@@ -81,7 +81,15 @@ const (
 	threadStateDead      threadstate = "dead"
 )
 
-const maxResumeDepth = 200
+const (
+	maxResumeDepth         = 200
+	coroutineStackSize     = 32
+	coroutineCallStackSize = 8
+)
+
+// errYield is returned by coroutine.yield to unwind to resume. It carries no state
+// so a single value is shared instead of allocating one per yield.
+var errYield = &Interrupt{kind: InterruptYield}
 
 const (
 	coreCallstackFilename = "<core>"
@@ -243,11 +251,21 @@ func (vm *VM) newYieldable(fn any) (*VM, error) {
 	if typeName(fn) != typeNameFunction {
 		return nil, fmt.Errorf("cannot create a thread from a %s", typeName(fn))
 	}
-	newVM := buildVM(vm.ctx, vm.env, vm.Config, vm.vmargs)
-	newVM.yieldable = true
-	newVM.startFn = fn
-	newVM.status = threadStateSuspended
-	return newVM, nil
+	// coroutines share the parent's context so they stop with it, and start small
+	// because generators rarely need deep stacks.
+	return &VM{
+		ctx:       vm.ctx,
+		cancel:    vm.cancel,
+		callDepth: -1,
+		callStack: make([]callInfo, 0, coroutineCallStackSize),
+		Stack:     make([]any, coroutineStackSize),
+		env:       vm.env,
+		vmargs:    vm.vmargs,
+		Config:    vm.Config,
+		yieldable: true,
+		startFn:   fn,
+		status:    threadStateSuspended,
+	}, nil
 }
 
 // Eval will take in the parsed fnproto returned from parse and evaluate it.
@@ -367,10 +385,16 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 		}
 	}
 
+	// checking for cancellation every instruction is measurable, every 1024 still
+	// stops a runaway loop promptly.
+	var steps uint
 	for {
-		if err := vm.ctx.Err(); err != nil { // cancelled context
-			return nil, errors.New("vm interrupted")
+		if steps&1023 == 0 {
+			if err := vm.ctx.Err(); err != nil { // cancelled context
+				return nil, errors.New("vm interrupted")
+			}
 		}
+		steps++
 
 		var err error
 		if int64(len(f.fn.ByteCodes)) <= f.pc {
@@ -683,7 +707,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 				}
 				index = int64(bytecode.GetAx(extraARg)) - 1
 			}
-			ensureSize(&tbl.val, int(index+nvals)-1)
+			tbl.ensureArray(int(index + nvals))
 			for i := range nvals {
 				tbl.val[i+index] = vm.get(f, start+i, false)
 			}
@@ -991,6 +1015,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			if control != nil {
 				f.pc -= bytecode.GetBx(instruction)
 			}
+		// case bytecode.MMBIN:
+		// case bytecode.MMBINI:
+		// case bytecode.MMBINK:
 		default:
 			panic(fmt.Sprintf("unhandled opcode %s. this should never happen", bytecode.ToString(instruction)))
 		}
@@ -1021,22 +1048,11 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 }
 
 func (vm *VM) argsFromStack(offset, nargs int64) []any {
-	args := []any{}
 	if nargs < 0 {
 		nargs = vm.top - offset
 	}
-	for _, val := range vm.Stack[offset : offset+nargs] {
-		if val != nil {
-			args = append(args, val)
-		} else {
-			args = append(args, nil)
-		}
-	}
-	if diff := int(nargs) - len(args); diff > 0 {
-		for range diff {
-			args = append(args, nil)
-		}
-	}
+	args := make([]any, nargs)
+	copy(args, vm.Stack[offset:offset+nargs])
 	return args
 }
 
@@ -1085,7 +1101,8 @@ func (vm *VM) ensureStackSize(index int64) error {
 	if index < sliceLen {
 		return nil
 	}
-	growthAmount := (index - (sliceLen - 1)) * 2
+	// grow geometrically so a deep recursion does not copy the stack on every push
+	growthAmount := max((index-(sliceLen-1))*2, sliceLen)
 	if growthAmount+sliceLen > conf.MAXSTACKSIZE {
 		growthAmount = conf.MAXSTACKSIZE - sliceLen
 	}
@@ -1173,23 +1190,32 @@ func (vm *VM) delegateMetamethodBinop(op parse.MetaMethod, lval, rval any) (bool
 func (vm *VM) callFrame(fn any, params []any) (*frame, error) {
 	switch tfn := fn.(type) {
 	case *Closure:
-		ifn, err := vm.push(append([]any{tfn}, params...)...)
+		ifn, err := vm.push(tfn)
 		if err != nil {
+			return nil, err
+		} else if _, err := vm.push(params...); err != nil {
 			return nil, err
 		}
 		return vm.closureFrame(nil, tfn, ifn)
 	default:
-		fn := &parse.FnProto{
-			Filename: coreCallstackFilename,
-			LineInfo: parse.LineInfo{},
-			ByteCodes: []uint32{
-				bytecode.IABC(bytecode.CALL, 0, 0, 0, false),
-				bytecode.IAB(bytecode.RETURN, 0, 0),
-			},
+		ifn, err := vm.push(goCallTrampoline, tfn)
+		if err != nil {
+			return nil, err
+		} else if _, err := vm.push(params...); err != nil {
+			return nil, err
 		}
-		ifn, err := vm.push(append([]any{fn, tfn}, params...)...)
-		return &frame{framePointer: ifn + 1, fn: fn}, err
+		return &frame{framePointer: ifn + 1, fn: goCallTrampoline}, nil
 	}
+}
+
+// goCallTrampoline is the function used to run a call of a non lua value made from
+// Go as a frame of eval. It is never modified so all calls share it.
+var goCallTrampoline = &parse.FnProto{
+	Filename: coreCallstackFilename,
+	ByteCodes: []uint32{
+		bytecode.IABC(bytecode.CALL, 0, 0, 0, false),
+		bytecode.IAB(bytecode.RETURN, 0, 0),
+	},
 }
 
 func (vm *VM) call(fn any, params []any) ([]any, error) {
@@ -1564,14 +1590,13 @@ func ensureLenNil(values []any, want int) []any {
 }
 
 // ensures that we can safely use an index if required.
+// ensureSize grows slice so index is valid. Growth uses append so capacity grows
+// geometrically and repeated appends stay amortized O(1).
 func ensureSize[T any](slice *[]T, index int) {
-	sliceLen := len(*slice)
-	if index < sliceLen {
+	if index < len(*slice) {
 		return
 	}
-	newSlice := make([]T, index+1)
-	copy(newSlice, *slice)
-	*slice = newSlice
+	*slice = append(*slice, make([]T, index+1-len(*slice))...)
 }
 
 // this is good for slices of non-simple datatypes.

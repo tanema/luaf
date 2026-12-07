@@ -3,6 +3,7 @@ object.__index = object
 object.class = object
 
 function object:init(...) end
+
 function object:isa(cls)
   local currentClass = self
   while currentClass ~= nil do

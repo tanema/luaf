@@ -207,4 +207,127 @@ function tblTests.testTableUnpackExt()
   t.assert.Nil(next(d))
 end
 
+local function countPairs(tbl)
+  local n = 0
+  for _ in pairs(tbl) do
+    n = n + 1
+  end
+  return n
+end
+
+function tblTests.testSparseIntegerKeys()
+  local tbl = {}
+  tbl[1e9] = "far"
+  tbl[3] = "c"
+  t.assert.Eq(0, #tbl)
+  t.assert.Eq("far", tbl[1e9])
+  t.assert.Eq("c", tbl[3])
+  t.assert.Eq(2, countPairs(tbl))
+end
+
+function tblTests.testHashedKeysMoveIntoArray()
+  local tbl = {}
+  for i = 5, 2, -1 do
+    tbl[i] = i
+  end
+  t.assert.Eq(0, #tbl)
+  tbl[1] = 1
+  t.assert.Eq(5, #tbl)
+  t.assert.Eq({ 1, 2, 3, 4, 5 }, tbl)
+  t.assert.Eq(5, countPairs(tbl))
+end
+
+function tblTests.testInsertMovesFollowingHashedKey()
+  local tbl = {}
+  tbl[2] = "two"
+  table.insert(tbl, "one")
+  t.assert.Eq({ "one", "two" }, tbl)
+  t.assert.Eq(2, countPairs(tbl))
+
+  local mid = { 1, 3 }
+  mid[4] = 4
+  table.insert(mid, 2, 2)
+  t.assert.Eq({ 1, 2, 3, 4 }, mid)
+  t.assert.Eq(4, #mid)
+end
+
+function tblTests.testMoveIntoHashedRange()
+  local dst = {}
+  dst[2] = "old"
+  dst[4] = "after"
+  table.move({ "a", "b", "c" }, 1, 3, 1, dst)
+  t.assert.Eq({ "a", "b", "c", "after" }, dst)
+  t.assert.Eq(4, countPairs(dst))
+end
+
+function tblTests.testPairsVisitsLibraryTables()
+  t.assert.Greater(countPairs(math), 20)
+  local seen = {}
+  for k in pairs(string) do
+    seen[k] = true
+  end
+  t.assert.True(seen.format)
+end
+
+function tblTests.testClearingDuringTraversal()
+  local tbl = { 1, 2, 3, a = 1, b = 2, c = 3, d = 4 }
+  for k in pairs(tbl) do
+    tbl[k] = nil
+  end
+  t.assert.Nil(next(tbl))
+end
+
+function tblTests.testNextIsRaw()
+  local tbl = setmetatable({ x = 1 }, { __index = function() return "meta" end })
+  t.assert.Eq({ "x", 1 }, { next(tbl) })
+  t.assert.Nil(next(tbl, "x"))
+end
+
+function tblTests.testNextInvalidKey()
+  t.assert.Error(function() next({ a = 1 }, "missing") end, "invalid key to 'next'")
+end
+
+function tblTests.testNextOrderAndReuseOfDeletedKeys()
+  local tbl = { 10, 20 }
+  tbl.a, tbl.b, tbl.c = 1, 2, 3
+  tbl.b = nil
+  tbl.b = 4
+  local keys = {}
+  for k in pairs(tbl) do
+    keys[#keys + 1] = k
+  end
+  t.assert.Eq({ 1, 2, "a", "b", "c" }, keys)
+end
+
+function tblTests.testManyDeletesAndInserts()
+  local tbl = {}
+  for round = 1, 50 do
+    for i = 1, 100 do
+      tbl["k" .. round .. "_" .. i] = round
+    end
+    for i = 1, 100 do
+      tbl["k" .. round .. "_" .. i] = nil
+    end
+  end
+  tbl.last = true
+  t.assert.Eq(1, countPairs(tbl))
+  t.assert.Eq({ "last", true }, { next(tbl) })
+end
+
+function tblTests.testPairsIsLinear()
+  local tbl = {}
+  for i = 1, 100000 do
+    tbl["k" .. i] = i
+  end
+  t.assert.Eq(100000, countPairs(tbl))
+end
+
+function tblTests.testAppendIsLinear()
+  local tbl = {}
+  for i = 1, 200000 do
+    tbl[#tbl + 1] = i
+  end
+  t.assert.Eq(200000, #tbl)
+end
+
 return tblTests

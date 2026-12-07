@@ -24,10 +24,10 @@ jobs:
       - name: Go Generate
         run: go generate ./... && git diff --exit-code
       - name: Go Build
-        run: go build -v ./cmd/luaf
+        run: go build -v -tags=luafdebug ./cmd/luaf
       - name: Go Compile Tests
         run: go test -exec /bin/true ./...
       - name: Go Test
-        run: go test -v ./...
+        run: go test -tags=luafdebug -v ./...
       - name: e2e Test
-        run: mkdir -p ./build && go build -v -o ./build/luaf ./cmd/luaf && ./build/luaf test
+        run: mkdir -p ./build && go build -tags=luafdebug -v -o ./build/luaf ./cmd/luaf && ./build/luaf test

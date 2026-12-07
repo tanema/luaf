@@ -120,7 +120,7 @@ func stdThreadYield(vm *VM, args []any) ([]any, error) {
 	}
 	vm.yielding = true
 	vm.yieldVals = args
-	return nil, &Interrupt{kind: InterruptYield}
+	return nil, errYield
 }
 
 func stdThreadWrap(vm *VM, args []any) ([]any, error) {

@@ -55,8 +55,12 @@ func (t *Type) ToString() string {
 	return string(*t)
 }
 
+// assertCodeOpType checks that an operand getter fits the instruction. It runs on
+// every operand the VM decodes, so it is only compiled in with the luafdebug tag.
 func assertCodeOpType(code uint32, expected Type) {
-	assertOpType(Op(code&mask7bits), expected)
+	if checkOpTypes {
+		assertOpType(Op(code&mask7bits), expected)
+	}
 }
 
 func assertOpType(op Op, expected Type) {

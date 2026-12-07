@@ -28,9 +28,9 @@ test: ## Run all tests
 	@rm -rf ./tmp/coverage ## sometimes changes break our coverage reports
 	@mkdir -p ./tmp/coverage/unit
 	@echo "══ Go Test ══════════════════════════════════════════════════════════════════════════"
-	@go test -cover ./... -args -test.gocoverdir="${PWD}/tmp/coverage/unit"
+	@go test -tags=luafdebug -cover ./... -args -test.gocoverdir="${PWD}/tmp/coverage/unit"
 	@mkdir -p ./tmp/coverage/integration
-	@go build -cover -o ./tmp/luaf ./cmd/luaf
+	@go build -tags=luafdebug -cover -o ./tmp/luaf ./cmd/luaf
 	@echo "══ Lua Test ═════════════════════════════════════════════════════════════════════════"
 	@GOCOVERDIR=./tmp/coverage/integration ./tmp/luaf test
 	@echo "══ Coverage ═════════════════════════════════════════════════════════════════════════"
@@ -39,11 +39,7 @@ test: ## Run all tests
 	@echo "coverage report at: file://${PWD}/tmp/coverage/index.html"
 
 bench: install ## Run limited benchmarks and profiling
-	@mkdir -p tmp
-	@echo "══ non-tailcall ═════════════════════════════════════════════════════════════════════"
-	@time luaf ./test/profile/fib.lua
-	@echo "══ tailcall ═════════════════════════════════════════════════════════════════════════"
-	@time luaf ./test/profile/fibt.lua
+	@go test ./internal/runtime -bench Workloads -benchmem 
 
 lint: ## Run all linting tooling
 	@echo "══ Go Lint ══════════════════════════════════════════════════════════════════════════"

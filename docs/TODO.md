@@ -2,7 +2,7 @@
 - [ ] `global` keyword https://www.lua.org/manual/5.5/manual.html#2.2
 - [ ] Finish integrating the rest of the lua tests.
     - [ ] events
-    - [ ] coroutines
+    - [x] coroutines
     - [ ] math
         - [ ] Parsing huge numbers. There are numbers that just overflow int64 but lua can parse them somehow 
               this may require a huge rewrite in how I pass around values and I am not excited about it.
@@ -18,6 +18,26 @@
         - [ ] MMBIN    A B C      call C metamethod over R[A] and R[B]
         - [ ] MMBINI   A sB C k   call C metamethod over R[A] and sB
         - [ ] MMBINK   A B C k    call C metamethod over R[A] and K[B]
+- [ ] Runtime Performance (measure with `make bench`)
+    - [ ] Reuse call frames. Every lua call heap allocates a `frame` (~150B), which is nearly all
+          allocations in call heavy code. A per VM free list released in `ret`/`unwind` would remove
+          it; frames linked to a suspended coroutine must only be released once they return.
+    - [ ] Avoid boxing numbers. Storing an `int64` above 255 or any `float64` in `any` allocates
+          (`convT64`), so arithmetic results allocate. Pre-boxing a wider range of small ints is a
+          cheap partial fix, a tagged value struct is the full fix but touches most of the runtime.
+          - This refactor may be an opportunity to figure out how to parse the huge numbers as well.
+    - [ ] Table storage. The map part is a Go map plus `keyCache`/`keyIndex` for `next`, so small
+          record tables like `{x = 1, y = 2}` are allocation heavy and each hashed key is stored
+          twice. A Lua style node array would give ordered traversal without the extra index.
+- [ ] Lua Compatibility
+    - [ ] Table constructors emit keyed fields after `SETLIST`, so `{[3] = "x", 1, 2, 3}` gives
+          `t[3] == "x"`. Lua stores keyed fields as they appear and flushes the list last, giving `3`.
+    - [ ] Float keys with an integer value are not normalized, `t[1.0]` and `t[1]` are separate
+          entries. Lua converts the key so both address the same field.
+    - [ ] `#t` is the array length including trailing nils, so `t[#t] = nil` does not shrink it.
+          Lua returns a border, a trailing nil should be trimmed from the array part.
+    - [ ] Runtime errors caught by `pcall` return the whole formatted error with the stack traceback
+          (`lua:file:line:col msg\nstack traceback:...`) instead of Lua's `file:line: msg`.
 - [ ] constant Upvalue replacement so just value is passed and upvalue does not need to remain opened.
 - [ ] Post Parse Optimization
     - [ ] Loop unrolling.

@@ -155,46 +155,22 @@ func stdType(_ *VM, args []any) ([]any, error) {
 	return []any{typeName(args[0])}, nil
 }
 
-func stdNext(vm *VM, args []any) ([]any, error) {
+func stdNext(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "next", "table", "~value"); err != nil {
 		return []any{nil}, err
 	}
 
-	table := args[0].(*Table)
-	hashKeys := table.Keys()
-
-	allKeys := make([]any, 0, len(table.val)+len(hashKeys))
-	for i := 1; i <= len(table.val); i++ {
-		if table.val[i-1] != nil {
-			allKeys = append(allKeys, int64(i))
-		}
+	var key any
+	if len(args) > 1 {
+		key = args[1]
 	}
-	allKeys = append(allKeys, hashKeys...)
-
-	if len(allKeys) == 0 {
+	nextKey, val, err := args[0].(*Table).Next(key)
+	if err != nil {
+		return nil, err
+	} else if nextKey == nil {
 		return []any{nil}, nil
 	}
-
-	var toFind any
-	if len(args) > 1 {
-		toFind = args[1]
-	}
-	if toFind == nil {
-		key := allKeys[0]
-		val, _ := vm.index(table, nil, key)
-		return []any{key, val}, nil
-	}
-	for i, key := range allKeys {
-		if key == toKey(toFind) {
-			if i < len(allKeys)-1 {
-				tkey := allKeys[i+1]
-				val, _ := vm.index(table, nil, tkey)
-				return []any{tkey, val}, nil
-			}
-			break
-		}
-	}
-	return []any{nil}, nil
+	return []any{nextKey, val}, nil
 }
 
 func stdSetMetatable(_ *VM, args []any) ([]any, error) {
@@ -413,24 +389,36 @@ func loadedChunkUpvalues(fn *parse.FnProto, env any) []*upvalueBroker {
 
 func assertArguments(args []any, methodName string, assertions ...string) error {
 	for i, assertion := range assertions {
-		optional := strings.HasPrefix(assertion, "~")
-		expectedTypes := strings.Split(strings.TrimPrefix(assertion, "~"), "|")
+		types, optional := strings.CutPrefix(assertion, "~")
 		if i >= len(args) || (optional && args[i] == nil) {
 			if !optional {
 				return argumentErr(i+1, methodName, fmt.Errorf("%v expected", assertion))
 			}
 			continue
-		} else if strings.TrimPrefix(assertion, "~") == "value" {
+		} else if types == "value" {
 			continue
-		} else if valType := typeName(args[i]); !slices.Contains(expectedTypes, valType) {
+		} else if !typeListContains(types, typeName(args[i])) {
 			return argumentErr(
 				i+1,
 				methodName,
-				fmt.Errorf("%v expected, got %v", displayTypeNames(expectedTypes), nameOfType(args[i])),
+				fmt.Errorf("%v expected, got %v", displayTypeNames(strings.Split(types, "|")), nameOfType(args[i])),
 			)
 		}
 	}
 	return nil
+}
+
+// typeListContains checks a "|" separated list of type names without allocating,
+// since it runs on every call of a builtin function.
+func typeListContains(types, name string) bool {
+	for types != "" {
+		var typ string
+		typ, types, _ = strings.Cut(types, "|")
+		if typ == name {
+			return true
+		}
+	}
+	return false
 }
 
 func displayTypeNames(types []string) string {

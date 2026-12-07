@@ -18,10 +18,18 @@ type (
 		val       []any
 		hashtable map[any]any
 		metatable *Table
-		keyCache  []any
-		mx        sync.RWMutex
+		// keyCache holds the hash keys in insertion order for next(). A deleted key
+		// stays as a tombstone so next() can continue from it, which Lua allows
+		// while clearing fields during a traversal.
+		keyCache []any
+		keyIndex map[any]int // position of each key in keyCache
+		deadKeys int         // tombstones in keyCache
+		mx       sync.RWMutex
 	}
 )
+
+// minDeadKeys is the number of tombstones a table keeps before compacting them.
+const minDeadKeys = 16
 
 func createTableLib() *Table {
 	return &Table{
@@ -45,22 +53,13 @@ func NewTable(arr []any, hash map[any]any) *Table {
 	if hash == nil {
 		hash = map[any]any{}
 	}
-	keycache := make([]any, 0, len(hash))
-	for key := range hash {
-		keycache = append(keycache, key)
-	}
-	return &Table{
-		val:       arr,
-		hashtable: hash,
-		keyCache:  keycache,
-	}
+	return &Table{val: arr, hashtable: hash}
 }
 
 func newEmptyTable(nseq, nrec int64) *Table {
 	return &Table{
 		val:       make([]any, 0, nseq),
 		hashtable: make(map[any]any, nrec),
-		keyCache:  make([]any, 0, nrec),
 	}
 }
 
@@ -75,18 +74,155 @@ func newSizedTable(arraySize, tableSize int) *Table {
 	}
 }
 
-// Keys returns the map keys for the map storage used for pairs iteration.
-func (t *Table) Keys() []any { return t.keyCache }
+// Keys returns the keys of the map storage in insertion order.
+func (t *Table) Keys() []any {
+	t.mx.Lock()
+	defer t.mx.Unlock()
+	t.syncKeys()
+	keys := make([]any, 0, len(t.hashtable))
+	for _, key := range t.keyCache {
+		if _, live := t.hashtable[key]; live {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// Next returns the key and value following key in a traversal, or a nil key once
+// the traversal is done. A nil key starts the traversal. The array part comes first,
+// then the map storage in insertion order. Values are read raw, without __index.
+func (t *Table) Next(key any) (any, any, error) {
+	start := 0
+	if i, isInt := key.(int64); isInt && i > 0 && i <= int64(len(t.val)) {
+		start = int(i)
+	} else if key != nil {
+		start = len(t.val)
+	}
+	for i := start; i < len(t.val); i++ {
+		if t.val[i] != nil {
+			return int64(i + 1), t.val[i], nil
+		}
+	}
+
+	t.mx.Lock()
+	defer t.mx.Unlock()
+	t.syncKeys()
+	pos := 0
+	if key != nil && !isArrayKey(key, len(t.val)) {
+		idx, ok := t.keyIndex[toKey(key)]
+		if !ok {
+			return nil, nil, errors.New("invalid key to 'next'")
+		}
+		pos = idx + 1
+	}
+	for ; pos < len(t.keyCache); pos++ {
+		k := t.keyCache[pos]
+		if val, live := t.hashtable[k]; live {
+			return k, val, nil
+		}
+	}
+	return nil, nil, nil
+}
+
+// isArrayKey reports whether key addresses the array part of a table with n values.
+func isArrayKey(key any, n int) bool {
+	i, isInt := key.(int64)
+	return isInt && i > 0 && i <= int64(n)
+}
+
+// addKey records a key that is now present in the map storage. The caller holds mx.
+// keyIndex is only built once it is needed, by next() or to find out whether a key
+// is a tombstone, so tables that are never traversed and never lose a key don't
+// pay for it.
+func (t *Table) addKey(key any) {
+	if t.keyIndex == nil {
+		if t.deadKeys == 0 {
+			t.keyCache = append(t.keyCache, key)
+			return
+		}
+		t.buildKeyIndex()
+	}
+	if _, indexed := t.keyIndex[key]; indexed { // tombstone brought back to life
+		t.deadKeys--
+		return
+	}
+	if t.deadKeys > minDeadKeys && t.deadKeys > len(t.hashtable) {
+		t.compactKeys()
+	}
+	t.keyIndex[key] = len(t.keyCache)
+	t.keyCache = append(t.keyCache, key)
+}
+
+// removeKey deletes a key from the map storage, leaving a tombstone in keyCache.
+// The caller holds mx.
+func (t *Table) removeKey(key any) {
+	if _, exists := t.hashtable[key]; !exists {
+		return
+	}
+	delete(t.hashtable, key)
+	// without an index every key added through Set is in keyCache, a miscount from a
+	// key written directly to the map storage is corrected by syncKeys.
+	if _, indexed := t.keyIndex[key]; indexed || t.keyIndex == nil {
+		t.deadKeys++
+	}
+}
+
+// buildKeyIndex indexes keyCache. The caller holds mx.
+func (t *Table) buildKeyIndex() {
+	t.keyIndex = make(map[any]int, len(t.keyCache))
+	for i, key := range t.keyCache {
+		t.keyIndex[key] = i
+	}
+}
+
+// compactKeys drops tombstones. It only runs when a new key is added, which Lua
+// does not allow during a traversal, so a traversal never loses its position.
+// The caller holds mx.
+func (t *Table) compactKeys() {
+	live := t.keyCache[:0]
+	for _, key := range t.keyCache {
+		if _, ok := t.hashtable[key]; ok {
+			t.keyIndex[key] = len(live)
+			live = append(live, key)
+		} else {
+			delete(t.keyIndex, key)
+		}
+	}
+	clear(t.keyCache[len(live):])
+	t.keyCache = live
+	t.deadKeys = 0
+}
+
+// syncKeys indexes keys written to the map storage directly, such as the ones in
+// library tables, so next() can reach them. The caller holds mx.
+func (t *Table) syncKeys() {
+	if t.keyIndex == nil {
+		t.buildKeyIndex()
+	}
+	if len(t.keyCache)-t.deadKeys == len(t.hashtable) {
+		return
+	}
+	for key := range t.hashtable {
+		if _, indexed := t.keyIndex[key]; !indexed {
+			t.keyIndex[key] = len(t.keyCache)
+			t.keyCache = append(t.keyCache, key)
+		}
+	}
+	t.deadKeys = 0
+	for _, key := range t.keyCache {
+		if _, live := t.hashtable[key]; !live {
+			t.deadKeys++
+		}
+	}
+}
 
 // Get will return the value for the key. If it is an int it will get it from the
 // array store, otherwise the map. Nil keys are not allowed.
 func (t *Table) Get(key any) (any, error) {
 	switch keyval := key.(type) {
 	case int64:
-		if i := keyval; i > 0 && int(i) <= len(t.val) {
-			return t.val[i-1], nil
-		} else if int(i) > len(t.val) {
-			return nil, nil
+		if keyval > 0 && keyval <= int64(len(t.val)) {
+			return t.val[keyval-1], nil
 		}
 	case nil:
 		return nil, nil
@@ -106,9 +242,12 @@ func (t *Table) Get(key any) (any, error) {
 func (t *Table) Set(key, val any) error {
 	switch keyval := key.(type) {
 	case int64:
-		if i := keyval - 1; i >= 0 {
-			ensureSize(&t.val, int(i))
-			t.val[i] = val
+		if keyval > 0 && keyval <= int64(len(t.val)) {
+			t.val[keyval-1] = val
+			return nil
+		} else if keyval == int64(len(t.val))+1 && val != nil {
+			t.ensureArray(int(keyval))
+			t.val[keyval-1] = val
 			return nil
 		}
 	case nil:
@@ -117,22 +256,49 @@ func (t *Table) Set(key, val any) error {
 	fmtKey := toKey(key)
 	t.mx.Lock()
 	defer t.mx.Unlock()
-	_, exists := t.hashtable[fmtKey]
-	if !exists {
-		t.keyCache = append(t.keyCache, fmtKey)
-	}
 	if val == nil {
-		for i, kc := range t.keyCache {
-			if fmtKey == kc {
-				t.keyCache = t.keyCache[:i+copy(t.keyCache[i:], t.keyCache[i+1:])]
-				break
-			}
-		}
-		delete(t.hashtable, fmtKey)
-	} else {
-		t.hashtable[fmtKey] = val
+		t.removeKey(fmtKey)
+		return nil
+	} else if _, exists := t.hashtable[fmtKey]; !exists {
+		t.addKey(fmtKey)
 	}
+	t.hashtable[fmtKey] = val
 	return nil
+}
+
+// ensureArray grows the array part to hold at least n values. Integer keys only
+// live in the array part when they extend it, other ones are hashed so sparse keys
+// like t[1e9] don't allocate. To keep each key in a single part, hashed keys that
+// are now covered by the array, and the ones directly following it, are moved into
+// the array.
+func (t *Table) ensureArray(n int) {
+	oldLen := len(t.val)
+	if n > oldLen {
+		ensureSize(&t.val, n-1)
+	}
+
+	t.mx.Lock()
+	defer t.mx.Unlock()
+	if len(t.hashtable) == 0 {
+		return
+	}
+	for i := oldLen + 1; i <= len(t.val); i++ {
+		if val, ok := t.hashtable[int64(i)]; ok {
+			if t.val[i-1] == nil {
+				t.val[i-1] = val
+			}
+			t.removeKey(int64(i))
+		}
+	}
+	for {
+		key := int64(len(t.val) + 1)
+		val, ok := t.hashtable[key]
+		if !ok {
+			break
+		}
+		t.val = append(t.val, val)
+		t.removeKey(key)
+	}
 }
 
 func stdTableCreate(_ *VM, args []any) ([]any, error) {
@@ -190,7 +356,9 @@ func stdTableInsert(_ *VM, args []any) ([]any, error) {
 	}
 	tbl := args[0].(*Table)
 	if len(args) < 3 {
-		tbl.val = append(tbl.val, args[1])
+		pos := len(tbl.val) + 1
+		tbl.ensureArray(pos)
+		tbl.val[pos-1] = args[1]
 		return []any{}, nil
 	} else if !isNumber(args[1]) {
 		return nil, argumentErr(2, "table.insert", errors.New("number expected, got string"))
@@ -203,11 +371,13 @@ func stdTableInsert(_ *VM, args []any) ([]any, error) {
 	}
 
 	if i == len(tbl.val)+1 {
-		tbl.val = append(tbl.val, val)
+		tbl.ensureArray(i)
+		tbl.val[i-1] = val
 		return []any{}, nil
 	}
 
 	tbl.val = slices.Insert(tbl.val, i-1, val)
+	tbl.ensureArray(len(tbl.val)) // pull in a hashed key that now follows the array
 	return []any{}, nil
 }
 
@@ -232,7 +402,7 @@ func stdTableMove(_ *VM, args []any) ([]any, error) {
 	}
 
 	if need := to + count; need > int64(len(tbl2.val)) {
-		ensureSize(&tbl2.val, int(need)-1)
+		tbl2.ensureArray(int(need))
 	}
 
 	// table.move overwrites the destination range in place (like memmove); it does
