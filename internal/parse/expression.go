@@ -69,10 +69,11 @@ type (
 		address   uint8
 	}
 	exIndex struct {
-		table    expression
-		key      expression
-		safe     bool
-		typeDefn types.Definition
+		table     expression
+		key       expression
+		safe      bool
+		attrConst bool // a global declared const
+		typeDefn  types.Definition
 		LineInfo
 	}
 	exCall struct {

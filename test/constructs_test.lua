@@ -589,6 +589,27 @@ end
 
 function constructTests.testContinueOutsideLoop() t.assert.SyntaxError("continue", "use of a continue outside of loop") end
 
+function constructTests.testBreakInFunctionInsideLoop()
+  t.assert.SyntaxError("while true do local f = function() break end end", "use of a break outside of loop")
+  t.assert.SyntaxError("for i = 1, 2 do local function f() continue end end", "use of a continue outside of loop")
+end
+
+function constructTests.testLabelAtEndOfNestedFunction()
+  local function outer()
+    local a = 1
+    do
+      local function inner()
+        goto e
+        local b = 2
+        ::e::
+      end
+      inner()
+    end
+    return a
+  end
+  t.assert.Eq(1, outer())
+end
+
 function constructTests.testReturnValues()
   function f() return 1, 2, 3 end
 

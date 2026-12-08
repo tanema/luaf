@@ -1,5 +1,4 @@
 ## Unfinished
-- [ ] `global` keyword https://www.lua.org/manual/5.5/manual.html#2.2
 - [ ] Finish integrating the math tests.
     - [ ] Parsing huge numbers. There are numbers that just overflow int64 but lua can parse them somehow 
           this may require a huge rewrite in how I pass around values and I am not excited about it.
@@ -37,6 +36,7 @@
 - [ ] Post Parse Optimization
     - [ ] Loop unrolling.
     - [ ] Pigeonhole optimizations on bytecode
+- [x] `global` keyword https://www.lua.org/manual/5.5/manual.html#2.2
 - [x] named varargs `...name`
 - [x] LuaJIT additions https://github.com/LuaJIT/LuaJIT/issues/1475
     - [x] const Declaration `const MAX_ITEM = 100`
@@ -108,10 +108,10 @@
 - [ ] Parser Config 
     - [x] Comment parsing to change config
     - [x] Locale set locale across file and project without having to call setlocale
+    - [x] LocalOnly to disallow to define new globals, only locals 
     - [ ] StringCoers to allow strings to be coorced in arith
     - [ ] RequireOnly to required the file to require std libs like `os` instead of just assume they are available.
     - [ ] EnvReadonly to disallow to define new globals or changes existing globals
-    - [ ] LocalOnly to disallow to define new globals, only locals 
     - [ ] Disable libs like `os` to disable file access
 - [ ] string interpolation `a = "Hello ${name}"`
 - [ ] Libraries

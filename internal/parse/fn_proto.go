@@ -54,6 +54,26 @@ type (
 		pc     int
 		locals uint8 // len(fn.Locals) when the label was defined
 	}
+	blockScope struct {
+		labels  map[string]labelEntry
+		locals  uint8 // len(fn.Locals) when the block was entered
+		globals int   // len(fn.globals) when the block was entered
+		isLoop  bool
+	}
+	// globalDecl is a global declaration, it has no register and only changes how
+	// names resolve. An empty name is a collective declaration: global *.
+	globalDecl struct {
+		name      string
+		locals    uint8 // len(fn.Locals) when declared, later locals shadow it
+		attrConst bool
+	}
+	// globalDefault tracks how a name that has no declaration resolves. The
+	// innermost global declaration decides it: a collective declaration makes
+	// it global, a named declaration makes it an error.
+	globalDefault struct {
+		decl    *globalDecl
+		decided bool
+	}
 	gotoEntry struct {
 		token  *token
 		label  string
@@ -86,7 +106,8 @@ type (
 		Filename       string
 		Locals         []*Local // name mapped to stack index of where the local was loaded
 		AllLocals      []*Local // every local ever declared, including ones whose scope has closed
-		labels         []map[string]labelEntry
+		blocks         []blockScope
+		globals        []globalDecl
 		Constants      []any      // constant values to be loaded into the stack
 		UpIndexes      []Upindex  // name mapped to upindex
 		ByteCodes      []uint32   // bytecode for this function
@@ -149,7 +170,6 @@ func NewFnProto(
 		Locals:         params,
 		AllLocals:      append([]*Local{}, params...),
 		HasNamedVararg: hasNamedVararg,
-		labels:         []map[string]labelEntry{},
 		gotos:          map[string][]gotoEntry{},
 		defn:           defn,
 		typeDefs:       map[string]types.Definition{},
@@ -302,9 +322,81 @@ func (fn *FnProto) addUpindex(
 	return nil
 }
 
+func (fn *FnProto) enterBlock(isLoop bool) {
+	fn.blocks = append(fn.blocks, blockScope{
+		labels:  map[string]labelEntry{},
+		locals:  uint8(len(fn.Locals)),
+		globals: len(fn.globals),
+		isLoop:  isLoop,
+	})
+}
+
+func (fn *FnProto) declareGlobal(name string, attrConst bool) {
+	fn.globals = append(fn.globals, globalDecl{name: name, locals: uint8(len(fn.Locals)), attrConst: attrConst})
+}
+
+// searchGlobal looks for a global declaration of name that is not shadowed by
+// the local at index lcl (-1 when there is none), and records the innermost
+// declaration that decides how undeclared names resolve in dflt.
+func (fn *FnProto) searchGlobal(name string, lcl int, dflt *globalDefault) *globalDecl {
+	for i := len(fn.globals) - 1; i >= 0; i-- {
+		decl := &fn.globals[i]
+		if lcl >= int(decl.locals) {
+			return nil
+		} else if decl.name == name {
+			return decl
+		} else if !dflt.decided {
+			dflt.decided = true
+			if decl.name == "" {
+				dflt.decl = decl
+			}
+		}
+	}
+	return nil
+}
+
+func (fn *FnProto) leaveblock(p *Parser) {
+	from := fn.block().locals
+	hasUpvalRef := false
+	for _, local := range fn.Locals[from:] {
+		local.endPC = len(fn.ByteCodes)
+		if local.needsClose() {
+			hasUpvalRef = true
+		}
+	}
+
+	if hasUpvalRef {
+		fn.code(bytecode.IAB(bytecode.CLOSE, from, 0), p.lastTokenInfo)
+	}
+
+	fn.Locals = fn.Locals[:from:from]
+	fn.stackPointer = from
+	fn.globals = fn.globals[:fn.block().globals]
+	level := len(fn.blocks) - 1
+	fn.blocks = fn.blocks[:level]
+	for name, gotos := range fn.gotos {
+		for i := range gotos {
+			if gotos[i].level == level {
+				gotos[i].level--
+				gotos[i].locals = min(gotos[i].locals, from)
+				gotos[i].close = gotos[i].close || hasUpvalRef
+			}
+		}
+		fn.gotos[name] = gotos
+	}
+}
+
+func (fn *FnProto) block() *blockScope {
+	return &fn.blocks[len(fn.blocks)-1]
+}
+
+func (fn *FnProto) inLoop() bool {
+	return slices.ContainsFunc(fn.blocks, func(b blockScope) bool { return b.isLoop })
+}
+
 func (fn *FnProto) findLabel(label string) *labelEntry {
-	for _, lbl := range slices.Backward(fn.labels) {
-		if entry, found := lbl[label]; found {
+	for _, blk := range slices.Backward(fn.blocks) {
+		if entry, found := blk.labels[label]; found {
 			return &entry
 		}
 	}

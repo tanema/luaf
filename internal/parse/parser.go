@@ -28,8 +28,6 @@ type (
 		documentation *ldoc.Documentation
 		lex           *lexer
 		filename      string
-		loopDepth     int
-		localsScope   []uint8
 		lastTokenInfo LineInfo
 		config        conf.Config
 		syntaxLevel   int
@@ -47,11 +45,10 @@ const (
 
 func newParser(filename string, src io.Reader, cfg conf.Config) *Parser {
 	return &Parser{
-		filename:    filename,
-		config:      cfg,
-		rootfn:      newRootFn(),
-		lex:         newLexer(filename, src),
-		localsScope: []uint8{},
+		filename: filename,
+		config:   cfg,
+		rootfn:   newRootFn(),
+		lex:      newLexer(filename, src),
 	}
 }
 
@@ -189,61 +186,12 @@ func (p *Parser) mustnext(tt ...tokenType) *token {
 	return tk
 }
 
-func (p *Parser) beforeBreakableBlock(fn *FnProto) {
-	p.loopDepth++
-	p.beforeblock(fn)
-}
-
-func (p *Parser) beforeblock(fn *FnProto) {
-	p.localsScope = append(p.localsScope, uint8(len(fn.Locals)))
-	fn.labels = append(fn.labels, map[string]labelEntry{})
-}
-
-// afterBreakableBlock shold most often be deferred so it comes last after
-// break patching so that TBC bytecodes come after the jump and upvalues are
-// still closed.
-func (p *Parser) afterBreakableBlock(fn *FnProto) {
-	p.loopDepth--
-	p.afterblock(fn)
-}
-
-func (p *Parser) afterblock(fn *FnProto) {
-	from := p.localsScope[len(p.localsScope)-1]
-	p.localsScope = p.localsScope[:len(p.localsScope)-1]
-	hasUpvalRef := false
-	for _, local := range fn.Locals[from:] {
-		local.endPC = len(fn.ByteCodes)
-		if local.needsClose() {
-			hasUpvalRef = true
-		}
-	}
-
-	if hasUpvalRef {
-		fn.code(bytecode.IAB(bytecode.CLOSE, from, 0), p.lastTokenInfo)
-	}
-
-	fn.Locals = fn.Locals[:from:from]
-	fn.stackPointer = from
-	level := len(fn.labels) - 1
-	fn.labels = fn.labels[:level]
-	for name, gotos := range fn.gotos {
-		for i := range gotos {
-			if gotos[i].level == level {
-				gotos[i].level--
-				gotos[i].locals = min(gotos[i].locals, from)
-				gotos[i].close = gotos[i].close || hasUpvalRef
-			}
-		}
-		fn.gotos[name] = gotos
-	}
-}
-
 func (p *Parser) patchBreaksToHere(fn *FnProto) error {
 	return p.createLabel(fn, nil, breakLabel, len(fn.ByteCodes), uint8(len(fn.Locals)))
 }
 
 func (p *Parser) patchContinuesToHere(fn *FnProto) error {
-	return p.createLabel(fn, nil, continueLabel, len(fn.ByteCodes), p.localsScope[len(p.localsScope)-1])
+	return p.createLabel(fn, nil, continueLabel, len(fn.ByteCodes), fn.block().locals)
 }
 
 func (p *Parser) closeIfCaptured(fn *FnProto, from uint8) {
@@ -256,17 +204,17 @@ func (p *Parser) closeIfCaptured(fn *FnProto, from uint8) {
 }
 
 func (p *Parser) chunk(fn *FnProto) error {
-	fn.labels = append(fn.labels, map[string]labelEntry{})
+	fn.enterBlock(false)
 	defer func() {
-		fn.labels = fn.labels[:len(fn.labels)-1]
+		fn.blocks = fn.blocks[:len(fn.blocks)-1]
 	}()
 	return p.statList(fn)
 }
 
 // block -> statlist.
 func (p *Parser) block(fn *FnProto) error {
-	p.beforeblock(fn)
-	defer p.afterblock(fn)
+	fn.enterBlock(false)
+	defer fn.leaveblock(p)
 	if err := p.enterLevel(); err != nil {
 		return err
 	}
@@ -342,6 +290,8 @@ func (p *Parser) stat(fn *FnProto) error {
 		return p.localstat(fn, false)
 	case tokenConst:
 		return p.localstat(fn, true)
+	case tokenGlobal:
+		return p.globalstat(fn)
 	case tokenFunction:
 		return p.funcstat(fn)
 	case tokenReturn:
@@ -605,12 +555,7 @@ func (p *Parser) docTypeNameAnnotation(arg string) ([]string, string) {
 
 // localstat -> local [localfunc | localassign | typedef ].
 func (p *Parser) localstat(fn *FnProto, isConst bool) error {
-	var tk *token
-	if isConst {
-		tk = p.mustnext(tokenConst)
-	} else {
-		tk = p.mustnext(tokenLocal)
-	}
+	tk := p.mustnext(tokenLocal, tokenConst)
 	ptk, err := p.peek()
 	if err != nil {
 		return err
@@ -620,6 +565,122 @@ func (p *Parser) localstat(fn *FnProto, isConst bool) error {
 		return p.typedefstat(fn, true)
 	}
 	return p.localassign(fn, tk, isConst)
+}
+
+// globalstat -> 'global' ( FUNCTION NAME funcbody | [attrib] '*' | attnamelist ['=' explist] ).
+func (p *Parser) globalstat(fn *FnProto) error {
+	tk := p.mustnext(tokenGlobal)
+	if ptk, err := p.peek(); err != nil {
+		return err
+	} else if ptk.Kind == tokenFunction {
+		return p.globalfunc(fn)
+	}
+	defConst, err := p.globalAttrib(false)
+	if err != nil {
+		return err
+	} else if ptk, err := p.peek(); err != nil {
+		return err
+	} else if ptk.Kind == tokenMultiply {
+		p.mustnext(tokenMultiply)
+		fn.declareGlobal("", defConst)
+		return nil
+	}
+	names := []*token{}
+	consts := []bool{}
+	for {
+		ident, err := p.consumeToken(tokenIdentifier)
+		if err != nil {
+			return err
+		}
+		attrConst, err := p.globalAttrib(defConst)
+		if err != nil {
+			return err
+		}
+		names = append(names, ident)
+		consts = append(consts, attrConst)
+		if ptk, err := p.peek(); err != nil {
+			return err
+		} else if ptk.Kind != tokenComma {
+			break
+		}
+		p.mustnext(tokenComma)
+	}
+	if ptk, err := p.peek(); err != nil {
+		return err
+	} else if ptk.Kind != tokenAssign {
+		for i, name := range names {
+			fn.declareGlobal(name.StringVal, consts[i])
+		}
+		return nil
+	}
+	p.mustnext(tokenAssign)
+	base := fn.stackPointer
+	exprs, excess, err := p.explistWant(fn, len(names))
+	if err != nil {
+		return err
+	}
+	for i, expr := range exprs {
+		if _, err := p.dischargeTo(fn, tk, expr, base+uint8(i)); err != nil {
+			return err
+		}
+	}
+	fn.stackPointer = base + uint8(len(names))
+	if err := p.dischargeDiscard(fn, tk, excess); err != nil {
+		return err
+	}
+	for i, name := range names {
+		fn.declareGlobal(name.StringVal, consts[i])
+		dst, err := p.name(fn, name)
+		if err != nil {
+			return err
+		} else if err := p.newIndex(fn, tk, dst.(*exIndex), base+uint8(i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// globalAttrib -> ['<' 'const' '>'], globals have no other attributes.
+func (p *Parser) globalAttrib(attrConst bool) (bool, error) {
+	tk, err := p.varAttr()
+	if err != nil {
+		return false, err
+	} else if tk == nil {
+		return attrConst, nil
+	} else if tk.Kind != tokenConst {
+		return false, p.parseErr(tk, errors.New("global variables cannot be to-be-closed"))
+	}
+	return true, nil
+}
+
+// globalfunc -> FUNCTION NAME funcbody. The name is declared before the body so
+// the function can refer to itself.
+func (p *Parser) globalfunc(fn *FnProto) error {
+	tk := p.mustnext(tokenFunction)
+	ident, err := p.consumeToken(tokenIdentifier)
+	if err != nil {
+		return err
+	}
+	fn.declareGlobal(ident.StringVal, false)
+	name, err := p.name(fn, ident)
+	if err != nil {
+		return err
+	}
+	return p.funcdef(fn, tk, name, false, ident.StringVal)
+}
+
+func (p *Parser) varAttr() (*token, error) {
+	if ptk, err := p.peek(); err != nil || ptk.Kind != tokenLt {
+		return nil, err
+	}
+	p.mustnext(tokenLt)
+	tk, err := p.consumeToken(tokenIdentifier, tokenConst)
+	if err != nil {
+		return nil, err
+	} else if tk.Kind == tokenIdentifier && tk.StringVal != "close" {
+		return nil, p.parseErr(tk, fmt.Errorf("unknown attribute '%s'", tk.StringVal))
+	}
+	return tk, p.next(tokenGt)
 }
 
 // localfunc -> FUNCTION NAME parlist funcbody.
@@ -670,6 +731,12 @@ func (p *Parser) funcstat(fn *FnProto) error {
 	if err != nil {
 		return err
 	}
+	return p.funcdef(fn, tk, name, hasSelf, fullname)
+}
+
+// funcdef parses the parameters and body of a function statement and assigns
+// the closure to name.
+func (p *Parser) funcdef(fn *FnProto, tk *token, name expression, hasSelf bool, fullname string) error {
 	if p.documentation != nil {
 		p.documentation.AddFunc(fullname, hasSelf)
 	}
@@ -714,6 +781,9 @@ func (p *Parser) assignTo(fn *FnProto, tk *token, dst expression, from uint8, va
 		}
 		return nil
 	case *exIndex:
+		if ex.attrConst {
+			return p.parseErr(tk, fmt.Errorf("attempt to assign to const variable '%v'", ex.key.(*exString).val))
+		}
 		return p.newIndex(fn, tk, ex, from)
 	default:
 		panic(fmt.Sprintf("unknown expression to assign to %T", dst))
@@ -1105,8 +1175,8 @@ func (p *Parser) fornum(fn *FnProto, name *token) error {
 		}
 	}
 
-	p.beforeBreakableBlock(fn)
-	defer p.afterBreakableBlock(fn)
+	fn.enterBlock(true)
+	defer fn.leaveblock(p)
 
 	// hidden control locals: internal counter, limit, step. These are never
 	// resolved by name, the loop variable visible to the body is a fresh copy
@@ -1129,7 +1199,7 @@ func (p *Parser) fornum(fn *FnProto, name *token) error {
 	// loop body gets its own scope so the visible loop variable is closed
 	// over freshly each iteration instead of sharing one upvalue for the
 	// whole loop. The outside block is the breakable one though.
-	p.beforeblock(fn)
+	fn.enterBlock(false)
 	// like Lua 5.5 the loop variable is read only
 	loopVar := &Local{name: name.StringVal, typeDefn: types.Number, LineInfo: name.LineInfo, attrConst: true}
 	if err := fn.addLocal(p, loopVar); err != nil {
@@ -1142,7 +1212,7 @@ func (p *Parser) fornum(fn *FnProto, name *token) error {
 	if err := p.patchContinuesToHere(fn); err != nil {
 		return err
 	}
-	p.afterblock(fn)
+	fn.leaveblock(p)
 
 	if err := p.next(tokenEnd); err != nil {
 		return err
@@ -1184,8 +1254,8 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 		return err
 	}
 
-	p.beforeBreakableBlock(fn)
-	defer p.afterBreakableBlock(fn)
+	fn.enterBlock(true)
+	defer fn.leaveblock(p)
 
 	// hidden locals: iterator function, state, control and a closing value that is
 	// closed when the loop ends, like a <close> variable.
@@ -1221,7 +1291,7 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	// loop body gets its own scope so the named loop variables are closed
 	// over freshly each iteration instead of sharing one upvalue for the
 	// whole loop.
-	p.beforeblock(fn)
+	fn.enterBlock(false)
 	for i, name := range nameToks {
 		// like Lua 5.5 the first variable, the control variable, is read only
 		lcl := &Local{name: name.StringVal, typeDefn: types.Any, LineInfo: name.LineInfo, attrConst: i == 0}
@@ -1235,7 +1305,7 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	if err := p.patchContinuesToHere(fn); err != nil {
 		return err
 	}
-	p.afterblock(fn)
+	fn.leaveblock(p)
 
 	if err := p.next(tokenEnd); err != nil {
 		return err
@@ -1250,8 +1320,8 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 func (p *Parser) whilestat(fn *FnProto) error {
 	tk := p.mustnext(tokenWhile)
 
-	p.beforeBreakableBlock(fn)
-	defer p.afterBreakableBlock(fn)
+	fn.enterBlock(true)
+	defer fn.leaveblock(p)
 	if err := p.enterLevel(); err != nil {
 		return err
 	}
@@ -1268,14 +1338,14 @@ func (p *Parser) whilestat(fn *FnProto) error {
 	if err != nil {
 		return err
 	}
-	p.beforeblock(fn)
+	fn.enterBlock(false)
 	if err := p.statList(fn); err != nil {
 		return err
 	}
 	if err := p.patchContinuesToHere(fn); err != nil {
 		return err
 	}
-	p.afterblock(fn)
+	fn.leaveblock(p)
 	if err := p.next(tokenEnd); err != nil {
 		return err
 	}
@@ -1288,15 +1358,15 @@ func (p *Parser) whilestat(fn *FnProto) error {
 func (p *Parser) repeatstat(fn *FnProto) error {
 	tk := p.mustnext(tokenRepeat)
 
-	p.beforeBreakableBlock(fn)
-	defer p.afterBreakableBlock(fn)
+	fn.enterBlock(true)
+	defer fn.leaveblock(p)
 	if err := p.enterLevel(); err != nil {
 		return err
 	}
 	defer p.leaveLevel()
 
 	istart := len(fn.ByteCodes)
-	p.beforeblock(fn)
+	fn.enterBlock(false)
 	if err := p.statList(fn); err != nil {
 		return err
 	} else if err := p.next(tokenUntil); err != nil {
@@ -1309,7 +1379,7 @@ func (p *Parser) repeatstat(fn *FnProto) error {
 	if err := p.patchContinuesToHere(fn); err != nil {
 		return err
 	}
-	from := p.localsScope[len(p.localsScope)-1]
+	from := fn.block().locals
 	if slices.ContainsFunc(fn.Locals[from:], (*Local).needsClose) {
 		exitJmps, err := p.condJump(fn, tk, condition, true)
 		if err != nil {
@@ -1327,13 +1397,13 @@ func (p *Parser) repeatstat(fn *FnProto) error {
 			patchJumpTo(fn, ijmp, istart)
 		}
 	}
-	p.afterblock(fn)
+	fn.leaveblock(p)
 	return p.patchBreaksToHere(fn)
 }
 
 func (p *Parser) breakstat(fn *FnProto) error {
 	breakToken := p.mustnext(tokenBreak)
-	if p.loopDepth == 0 {
+	if !fn.inLoop() {
 		return p.parseErr(breakToken, errors.New("use of a break outside of loop"))
 	}
 	p.addGoto(fn, breakToken, breakLabel)
@@ -1342,7 +1412,7 @@ func (p *Parser) breakstat(fn *FnProto) error {
 
 func (p *Parser) continuestat(fn *FnProto) error {
 	continueToken := p.mustnext(tokenContinue)
-	if p.loopDepth == 0 {
+	if !fn.inLoop() {
 		return p.parseErr(continueToken, errors.New("use of a continue outside of loop"))
 	}
 	p.addGoto(fn, continueToken, continueLabel)
@@ -1365,10 +1435,8 @@ func (p *Parser) labelstat(fn *FnProto) error {
 		return err
 	}
 	locals := uint8(len(fn.Locals))
-	if lastInBlock && len(p.localsScope) > 0 {
-		locals = p.localsScope[len(p.localsScope)-1]
-	} else if lastInBlock {
-		locals = 0
+	if lastInBlock {
+		locals = fn.block().locals
 	}
 	return p.createLabel(fn, label, name, icode, locals)
 }
@@ -1376,8 +1444,8 @@ func (p *Parser) labelstat(fn *FnProto) error {
 // createLabel registers a label in the current block and resolves the pending
 // gotos to it. locals is the number of active locals a goto may not jump past.
 func (p *Parser) createLabel(fn *FnProto, tk *token, name string, pc int, locals uint8) error {
-	level := len(fn.labels) - 1
-	fn.labels[level][name] = labelEntry{token: tk, label: name, pc: pc, locals: uint8(len(fn.Locals))}
+	level := len(fn.blocks) - 1
+	fn.blocks[level].labels[name] = labelEntry{token: tk, label: name, pc: pc, locals: uint8(len(fn.Locals))}
 	needsClose := false
 	finalGotos := []gotoEntry{}
 	for _, entry := range fn.gotos[name] {
@@ -1422,7 +1490,7 @@ func (p *Parser) addGoto(fn *FnProto, tk *token, name string) {
 	fn.gotos[name] = append(fn.gotos[name], gotoEntry{
 		token:  tk,
 		label:  name,
-		level:  len(fn.labels) - 1,
+		level:  len(fn.blocks) - 1,
 		locals: uint8(len(fn.Locals)),
 		pc:     p.code(fn, bytecode.Jump(0)),
 	})
@@ -1626,7 +1694,7 @@ func (p *Parser) tblSubTypeDef(fn *FnProto) (types.Definition, error) {
 	keyDefn, err := p.typestat(fn)
 	if err != nil {
 		return nil, err
-	} else if err := p.next(tokenCloseBracket); err != nil {
+	} else if err = p.next(tokenCloseBracket); err != nil {
 		return nil, err
 	}
 	if ptk, err := p.peek(); err != nil {
@@ -1650,9 +1718,24 @@ func (p *Parser) tblSubTypeDef(fn *FnProto) (types.Definition, error) {
 	}, p.next(tokenCloseCurly)
 }
 
+// localassign supports:
+// local  name <attr> = expr
+// const  name <attr> = expr
+// which allows for locals to be assigned with different attributes.
 func (p *Parser) localassign(fn *FnProto, decl *token, isConst bool) error {
 	lcl0 := uint8(len(fn.Locals))
 	names := []*Local{}
+
+	constAll := isConst
+	closeAll := false
+
+	if tk, err := p.varAttr(); err != nil {
+		return err
+	} else if tk != nil {
+		constAll = constAll || tk.Kind == tokenConst
+		closeAll = tk.Kind != tokenConst
+	}
+
 	for {
 		ident, err := p.consumeToken(tokenIdentifier)
 		if err != nil {
@@ -1663,7 +1746,8 @@ func (p *Parser) localassign(fn *FnProto, decl *token, isConst bool) error {
 			name:      ident.StringVal,
 			typeDefn:  types.Any,
 			LineInfo:  ident.LineInfo,
-			attrConst: isConst,
+			attrConst: constAll,
+			attrClose: closeAll,
 		}
 
 		if ptk, err := p.peek(); err != nil {
@@ -1681,22 +1765,18 @@ func (p *Parser) localassign(fn *FnProto, decl *token, isConst bool) error {
 			lcl.typeDefn = typeDefn
 		}
 
-		if ptk, err := p.peek(); err != nil {
+		attrTk, err := p.varAttr()
+		if err != nil {
 			return err
-		} else if ptk.Kind == tokenLt { // lua 5.4 const/close declarations
-			p.mustnext(tokenLt)
-			if tk, err := p.consumeToken(tokenIdentifier, tokenConst); err != nil {
-				return err
-			} else if tk.Kind == tokenIdentifier && tk.StringVal == "close" {
-				lcl.attrClose = true
-			} else if tk.Kind == tokenConst {
-				lcl.attrConst = true
-			} else {
-				return p.parseErr(tk, fmt.Errorf("unknown attribute '%s'", tk.StringVal))
+		} else if attrTk != nil {
+			lcl.attrConst = isConst || attrTk.Kind == tokenConst
+			lcl.attrClose = attrTk.Kind != tokenConst
+		}
+		if lcl.attrClose && slices.ContainsFunc(names, func(l *Local) bool { return l.attrClose }) {
+			if attrTk == nil {
+				attrTk = ident
 			}
-			if err := p.next(tokenGt); err != nil {
-				return err
-			}
+			return p.parseErr(attrTk, errors.New("multiple to-be-closed variables in local list"))
 		}
 
 		names = append(names, lcl)
@@ -2368,6 +2448,7 @@ func (p *Parser) shortFuncStat(fn *FnProto) (expression, error) {
 		newFn, err = p.funcbody(fn, fnName, params, ptk.LineInfo)
 	} else {
 		newFn = NewFnProto(p.filename, fnName, fn, params, stabby.LineInfo)
+		newFn.enterBlock(false)
 		sp0 := newFn.stackPointer
 		expr, err := p.expression(newFn)
 		if err != nil {
@@ -2416,13 +2497,25 @@ func (p *Parser) methodcall(fn *FnProto, obj expression, safeSelf bool) (express
 }
 
 // name is a reference to a variable that need resolution to have meaning.
+// A name that is not a local or upvalue is a global, it has to be declared once
+// a global declaration is in scope, unless that declaration is global *. The
+// globals config disables the implicit global * at the start of a chunk.
 func (p *Parser) name(fn *FnProto, name *token) (expression, error) {
-	if expr, err := p.resolveVar(fn, name); err != nil {
+	dflt := &globalDefault{}
+	variable, decl, err := p.resolveVar(fn, name, dflt)
+	if err != nil {
 		return nil, err
-	} else if expr != nil {
-		return expr, nil
+	} else if variable != nil {
+		return variable, nil
+	} else if decl == nil && dflt.decided {
+		decl = dflt.decl
+	} else if decl == nil && p.config.Globals {
+		decl = &globalDecl{}
 	}
-	expr, err := p.name(fn, &token{StringVal: "_ENV", LineInfo: LineInfo{Line: name.Line, Column: name.Column}})
+	if decl == nil {
+		return nil, p.parseErr(name, fmt.Errorf("variable '%v' not declared", name.StringVal))
+	}
+	expr, err := p.name(fn, &token{StringVal: "_ENV", LineInfo: name.LineInfo})
 	if err != nil {
 		return nil, err
 	}
@@ -2431,20 +2524,28 @@ func (p *Parser) name(fn *FnProto, name *token) (expression, error) {
 		panic("did not find _ENV, this should never happen")
 	}
 	return &exIndex{
-		table:    expr,
-		key:      &exString{val: name.StringVal, LineInfo: name.LineInfo},
-		typeDefn: varexpr.typeDefn,
-		LineInfo: name.LineInfo,
+		table:     expr,
+		key:       &exString{val: name.StringVal, LineInfo: name.LineInfo},
+		attrConst: decl.attrConst,
+		typeDefn:  varexpr.typeDefn,
+		LineInfo:  name.LineInfo,
 	}, nil
 }
 
 // resolveVar will recursively look up the stack to find where the variable
 // resides in the stack and then build the chain of upvars to have a referece
-// to it.
-func (p *Parser) resolveVar(fn *FnProto, name *token) (*exVariable, error) {
+// to it. If a global declaration is found first, it is returned instead.
+func (p *Parser) resolveVar(fn *FnProto, name *token, dflt *globalDefault) (*exVariable, *globalDecl, error) {
 	if fn == nil {
-		return nil, nil
-	} else if idx, ok := searchLastLocal(fn.Locals, name.StringVal); ok {
+		return nil, nil, nil
+	}
+	idx, isLocal := searchLastLocal(fn.Locals, name.StringVal)
+	if !isLocal {
+		idx = -1
+	}
+	if decl := fn.searchGlobal(name.StringVal, idx, dflt); decl != nil {
+		return nil, decl, nil
+	} else if isLocal {
 		lcl := fn.Locals[idx]
 		return &exVariable{
 			local:     true,
@@ -2455,7 +2556,7 @@ func (p *Parser) resolveVar(fn *FnProto, name *token) (*exVariable, error) {
 			attrClose: lcl.attrClose,
 			typeDefn:  lcl.typeDefn,
 			LineInfo:  name.LineInfo,
-		}, nil
+		}, nil, nil
 	} else if idx := slices.IndexFunc(fn.UpIndexes, func(ui Upindex) bool {
 		return ui.Name == name.StringVal
 	}); idx >= 0 {
@@ -2468,31 +2569,30 @@ func (p *Parser) resolveVar(fn *FnProto, name *token) (*exVariable, error) {
 			attrConst: fn.UpIndexes[idx].attrConst,
 			attrClose: fn.UpIndexes[idx].attrClose,
 			LineInfo:  name.LineInfo,
-		}, nil
-	} else if value, err := p.resolveVar(fn.prev, name); err != nil {
-		return nil, err
-	} else if value != nil {
-		if value.local {
-			value.lvar.upvalRef = true
-		}
-		err := fn.addUpindex(
-			p, name.StringVal, value.address, value.local, value.typeDefn, value.attrConst, value.attrClose, value.lvar,
-		)
-		if err != nil {
-			return nil, err
-		}
-		return &exVariable{
-			local:     false,
-			name:      name.StringVal,
-			address:   uint8(len(fn.UpIndexes) - 1),
-			lvar:      value.lvar,
-			typeDefn:  value.typeDefn,
-			attrConst: value.attrConst,
-			attrClose: value.attrClose,
-			LineInfo:  name.LineInfo,
-		}, nil
+		}, nil, nil
 	}
-	return nil, nil
+	value, decl, err := p.resolveVar(fn.prev, name, dflt)
+	if err != nil || value == nil {
+		return nil, decl, err
+	} else if value.local {
+		value.lvar.upvalRef = true
+	}
+	err = fn.addUpindex(
+		p, name.StringVal, value.address, value.local, value.typeDefn, value.attrConst, value.attrClose, value.lvar,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &exVariable{
+		local:     false,
+		name:      name.StringVal,
+		address:   uint8(len(fn.UpIndexes) - 1),
+		lvar:      value.lvar,
+		typeDefn:  value.typeDefn,
+		attrConst: value.attrConst,
+		attrClose: value.attrClose,
+		LineInfo:  name.LineInfo,
+	}, nil, nil
 }
 
 // no matter how much of the stack was used up during computation of the expr.

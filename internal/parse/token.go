@@ -65,6 +65,7 @@ const (
 	tokenIn                 tokenType = "in"
 	tokenLocal              tokenType = "local"
 	tokenConst              tokenType = "const"
+	tokenGlobal             tokenType = "global"
 	tokenNil                tokenType = "nil"
 	tokenNot                tokenType = "not"
 	tokenOr                 tokenType = "or"
@@ -199,6 +200,7 @@ var (
 		string(tokenIn):       tokenIn,
 		string(tokenLocal):    tokenLocal,
 		string(tokenConst):    tokenConst,
+		string(tokenGlobal):   tokenGlobal,
 		string(tokenNot):      tokenNot,
 		string(tokenOr):       tokenOr,
 		string(tokenRepeat):   tokenRepeat,
