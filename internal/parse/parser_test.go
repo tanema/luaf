@@ -650,11 +650,13 @@ testFn()
 			bytecodes: []uint32{
 				bytecode.IABC(bytecode.GETTABUP, 0, 0, 0, true), // pairs
 				bytecode.IABC(bytecode.GETTABUP, 1, 0, 1, true), // tbl
-				bytecode.IABC(bytecode.CALL, 0, 2, 4, false),    // pairs(tbl)
-				bytecode.Jump(1), // jump to TFORCALL
-				bytecode.Jump(0), // continue, lands on TFORCALL
+				bytecode.IABC(bytecode.CALL, 0, 2, 5, false),    // pairs(tbl), 4 values
+				bytecode.IAB(bytecode.TBC, 3, 0),                // closing value
+				bytecode.Jump(1),                                // jump to TFORCALL
+				bytecode.Jump(0),                                // continue, lands on TFORCALL
 				bytecode.IAsBx(bytecode.TFORCALL, 0, 2),
 				bytecode.IABx(bytecode.TFORLOOP, 1, 3),
+				bytecode.IAB(bytecode.CLOSE, 0, 0), // close the closing value
 			},
 		},
 		{
@@ -782,16 +784,18 @@ testFn()
 			constants: []any{"pairs", "tbl"},
 			upindexes: []Upindex{_envUpIndex},
 			bytecodes: []uint32{
-				bytecode.IABC(bytecode.GETTABUP, 0, 0, 0, true), // pairs
-				bytecode.IABC(bytecode.GETTABUP, 1, 0, 1, true), // tbl
-				bytecode.IABC(bytecode.CALL, 0, 2, 4, false),    // pairs(tbl)
-				bytecode.Jump(4), // Jump to TFORCALL
-				bytecode.IABC(bytecode.MOVE, 5, 3, 0, false),     // k
-				bytecode.IABC(bytecode.GETTABUP, 6, 0, 1, true),  // ENV[tbl]
-				bytecode.IABC(bytecode.MOVE, 7, 4, 0, false),     // v
-				bytecode.IABC(bytecode.SETTABLE, 6, 7, 5, false), // tbl[v] = k
+				bytecode.IABC(bytecode.GETTABUP, 0, 0, 0, true),  // pairs
+				bytecode.IABC(bytecode.GETTABUP, 1, 0, 1, true),  // tbl
+				bytecode.IABC(bytecode.CALL, 0, 2, 5, false),     // pairs(tbl), 4 values
+				bytecode.IAB(bytecode.TBC, 3, 0),                 // closing value
+				bytecode.Jump(4),                                 // Jump to TFORCALL
+				bytecode.IABC(bytecode.MOVE, 6, 4, 0, false),     // k
+				bytecode.IABC(bytecode.GETTABUP, 7, 0, 1, true),  // ENV[tbl]
+				bytecode.IABC(bytecode.MOVE, 8, 5, 0, false),     // v
+				bytecode.IABC(bytecode.SETTABLE, 7, 8, 6, false), // tbl[v] = k
 				bytecode.IAsBx(bytecode.TFORCALL, 0, 2),
 				bytecode.IABx(bytecode.TFORLOOP, 1, 6),
+				bytecode.IAB(bytecode.CLOSE, 0, 0), // close the closing value
 			},
 		},
 		{

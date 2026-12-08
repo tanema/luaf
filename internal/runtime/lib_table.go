@@ -92,28 +92,30 @@ func (t *Table) Keys() []any {
 // the traversal is done. A nil key starts the traversal. The array part comes first,
 // then the map storage in insertion order. Values are read raw, without __index.
 func (t *Table) Next(key any) (any, any, error) {
-	start := 0
-	if i, isInt := key.(int64); isInt && i > 0 && i <= int64(len(t.val)) {
-		start = int(i)
-	} else if key != nil {
-		start = len(t.val)
+	key = normalizeKey(key)
+	t.mx.Lock()
+	defer t.mx.Unlock()
+	t.syncKeys()
+
+	// start is where the array part continues and pos where the map storage does.
+	start, pos := 0, 0
+	if key != nil {
+		if isArrayKey(key, len(t.val)) { // never in the map storage, even as a tombstone
+			start = int(key.(int64))
+		} else if idx, hashed := t.keyIndex[key]; hashed {
+			start, pos = len(t.val), idx+1
+		} else if i, isInt := key.(int64); isInt && isArrayKey(key, cap(t.val)) {
+			// the array part keeps its capacity when trailing values are cleared, so
+			// a key within it is still an array position, like in a Lua table.
+			start = min(int(i), len(t.val))
+		} else {
+			return nil, nil, errors.New("invalid key to 'next'")
+		}
 	}
 	for i := start; i < len(t.val); i++ {
 		if t.val[i] != nil {
 			return int64(i + 1), t.val[i], nil
 		}
-	}
-
-	t.mx.Lock()
-	defer t.mx.Unlock()
-	t.syncKeys()
-	pos := 0
-	if key != nil && !isArrayKey(key, len(t.val)) {
-		idx, ok := t.keyIndex[toKey(key)]
-		if !ok {
-			return nil, nil, errors.New("invalid key to 'next'")
-		}
-		pos = idx + 1
 	}
 	for ; pos < len(t.keyCache); pos++ {
 		k := t.keyCache[pos]
@@ -122,6 +124,27 @@ func (t *Table) Next(key any) (any, any, error) {
 		}
 	}
 	return nil, nil, nil
+}
+
+// normalizeKey converts a float key with an integer value to an integer, like Lua,
+// so t[1.0] and t[1] are the same field.
+func normalizeKey(key any) any {
+	if f, isFloat := key.(float64); isFloat {
+		if i, exact := toIntExact(f); exact {
+			return i
+		}
+	}
+	return key
+}
+
+// trimArray drops trailing nils from the array part so its length is always a
+// border, which is what # returns in Lua.
+func (t *Table) trimArray() {
+	n := len(t.val)
+	for n > 0 && t.val[n-1] == nil {
+		n--
+	}
+	t.val = t.val[:n]
 }
 
 // isArrayKey reports whether key addresses the array part of a table with n values.
@@ -219,6 +242,7 @@ func (t *Table) syncKeys() {
 // Get will return the value for the key. If it is an int it will get it from the
 // array store, otherwise the map. Nil keys are not allowed.
 func (t *Table) Get(key any) (any, error) {
+	key = normalizeKey(key)
 	switch keyval := key.(type) {
 	case int64:
 		if keyval > 0 && keyval <= int64(len(t.val)) {
@@ -240,10 +264,18 @@ func (t *Table) Get(key any) (any, error) {
 // in array-like storage. Otherwise it will be put in a map. Nil keys are not
 // allowed.
 func (t *Table) Set(key, val any) error {
+	key = normalizeKey(key)
 	switch keyval := key.(type) {
+	case float64:
+		if math.IsNaN(keyval) {
+			return errors.New("table index is NaN")
+		}
 	case int64:
 		if keyval > 0 && keyval <= int64(len(t.val)) {
 			t.val[keyval-1] = val
+			if val == nil {
+				t.trimArray()
+			}
 			return nil
 		} else if keyval == int64(len(t.val))+1 && val != nil {
 			t.ensureArray(int(keyval))
@@ -312,26 +344,29 @@ func stdTableCreate(_ *VM, args []any) ([]any, error) {
 	return []any{newEmptyTable(toInt(args[0]), nrec)}, nil
 }
 
-func stdTableConcat(_ *VM, args []any) ([]any, error) {
+func stdTableConcat(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "concat", "table", "~string", "~number", "~number"); err != nil {
 		return nil, err
 	}
 	tbl := args[0].(*Table)
 	sep := ""
-	i, j := int64(1), int64(len(tbl.val))
-	if len(args) > 1 {
+	i := int64(1)
+	if len(args) > 1 && args[1] != nil {
 		sep = args[1].(string)
 	}
-	if len(args) > 2 {
+	if len(args) > 2 && args[2] != nil {
 		i = toInt(args[2])
 	}
-	if len(args) > 3 {
+	j, err := tabLen(vm, tbl)
+	if err != nil {
+		return nil, err
+	} else if len(args) > 3 && args[3] != nil {
 		j = toInt(args[3])
 	}
 
 	strParts := []string{}
 	for k := i; k <= j; k++ {
-		val, err := tbl.Get(k)
+		val, err := tabGet(vm, tbl, k)
 		if err != nil {
 			return nil, err
 		} else if val == nil {
@@ -350,87 +385,156 @@ func stdTableKeys(_ *VM, args []any) ([]any, error) {
 	return []any{NewTable(tbl.Keys(), nil)}, nil
 }
 
-func stdTableInsert(_ *VM, args []any) ([]any, error) {
+// tabLen, tabGet and tabSet access a table the way Lua's table library does,
+// respecting __len, __index and __newindex. Tables without a metatable are
+// accessed directly, which gives the same result faster.
+func tabLen(vm *VM, tbl *Table) (int64, error) {
+	if method := findMetavalue(parse.MetaLen, tbl); method != nil {
+		res, err := vm.call(method, []any{tbl, tbl})
+		if err != nil {
+			return 0, err
+		} else if len(res) == 0 {
+			return 0, errors.New("object length is not an integer")
+		} else if n, ok := toIntExact(res[0]); ok {
+			return n, nil
+		}
+		return 0, errors.New("object length is not an integer")
+	}
+	return int64(len(tbl.val)), nil
+}
+
+func tabGet(vm *VM, tbl *Table, i int64) (any, error) {
+	if tbl.metatable == nil {
+		return tbl.Get(i)
+	}
+	return vm.index(tbl, i)
+}
+
+func tabSet(vm *VM, tbl *Table, i int64, val any) error {
+	if tbl.metatable == nil {
+		return tbl.Set(i, val)
+	}
+	return vm.newIndex(tbl, i, val)
+}
+
+func stdTableInsert(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "table.insert", "table", "value"); err != nil {
 		return nil, err
 	}
 	tbl := args[0].(*Table)
-	if len(args) < 3 {
-		pos := len(tbl.val) + 1
-		tbl.ensureArray(pos)
-		tbl.val[pos-1] = args[1]
-		return []any{}, nil
-	} else if !isNumber(args[1]) {
-		return nil, argumentErr(2, "table.insert", errors.New("number expected, got string"))
+	n, err := tabLen(vm, tbl)
+	if err != nil {
+		return nil, err
 	}
-
-	i := int(toInt(args[1]))
-	val := args[2]
-	if i <= 0 || i > len(tbl.val)+1 {
+	end := n + 1 // first empty slot, wraps around like Lua
+	switch len(args) {
+	case 2:
+		return []any{}, tabSet(vm, tbl, end, args[1])
+	case 3:
+	default:
+		return nil, errors.New("wrong number of arguments to 'insert'")
+	}
+	if !isNumber(args[1]) {
+		return nil, argumentErr(2, "table.insert", fmt.Errorf("number expected, got %s", typeName(args[1])))
+	}
+	pos := toInt(args[1])
+	if uint64(pos)-1 >= uint64(end) {
 		return nil, argumentErr(2, "table.insert", errors.New("position out of bounds"))
 	}
-
-	if i == len(tbl.val)+1 {
-		tbl.ensureArray(i)
-		tbl.val[i-1] = val
+	if tbl.metatable == nil && pos < end {
+		tbl.val = slices.Insert(tbl.val, int(pos-1), args[2])
+		tbl.ensureArray(len(tbl.val)) // pull in a hashed key that now follows the array
 		return []any{}, nil
 	}
-
-	tbl.val = slices.Insert(tbl.val, i-1, val)
-	tbl.ensureArray(len(tbl.val)) // pull in a hashed key that now follows the array
-	return []any{}, nil
+	for i := end; i > pos; i-- { // move up elements
+		val, err := tabGet(vm, tbl, i-1)
+		if err != nil {
+			return nil, err
+		} else if err := tabSet(vm, tbl, i, val); err != nil {
+			return nil, err
+		}
+	}
+	return []any{}, tabSet(vm, tbl, pos, args[2])
 }
 
-func stdTableMove(_ *VM, args []any) ([]any, error) {
+func stdTableMove(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "table.move", "table", "number", "number", "number", "~table"); err != nil {
 		return nil, err
 	}
-	tbl1 := args[0].(*Table)
-	tbl2 := tbl1
-	from := max(toInt(args[1])-1, 0)
-	end := min(toInt(args[2])-1, int64(len(tbl1.val))-1)
-	to := max(toInt(args[3])-1, 0)
+	src := args[0].(*Table)
+	dst := src
 	if len(args) > 4 {
-		tbl2 = args[4].(*Table)
+		dst = args[4].(*Table)
+	}
+	from, end, to := toInt(args[1]), toInt(args[2]), toInt(args[3])
+	if end < from {
+		return []any{dst}, nil
+	} else if from <= 0 && end >= math.MaxInt64+from {
+		return nil, argumentErr(3, "table.move", errors.New("too many elements to move"))
 	}
 	count := end - from + 1
-
-	if end < from {
-		return []any{tbl2}, nil
-	} else if to > math.MaxInt64-count+1 {
+	if to > math.MaxInt64-count+1 {
 		return nil, argumentErr(4, "table.move", errors.New("destination wrap around"))
 	}
-
-	if need := to + count; need > int64(len(tbl2.val)) {
-		tbl2.ensureArray(int(need))
+	move := func(i int64) error {
+		val, err := tabGet(vm, src, from+i)
+		if err != nil {
+			return err
+		}
+		return tabSet(vm, dst, to+i, val)
 	}
-
-	// table.move overwrites the destination range in place (like memmove); it does
-	// not insert/shift, so copy (which is overlap-safe for a shared backing array,
-	// same as memmove) is what's needed here, not slices.Insert.
-	copy(tbl2.val[to:to+count], tbl1.val[from:end+1])
-	return []any{tbl2}, nil
+	if to > end || to <= from || dst != src {
+		for i := range count {
+			if err := move(i); err != nil {
+				return nil, err
+			}
+		}
+	} else { // overlapping ranges moving up, copy backwards
+		for i := count - 1; i >= 0; i-- {
+			if err := move(i); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return []any{dst}, nil
 }
 
-func stdTableRemove(_ *VM, args []any) ([]any, error) {
+func stdTableRemove(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "table.remove", "table", "~number"); err != nil {
 		return nil, err
 	}
 	tbl := args[0].(*Table)
-	i := len(tbl.val) - 1
-	if len(args) == 1 && len(tbl.val) == 0 {
-		return []any{nil}, nil
-	} else if len(args) > 1 {
-		i = int(toInt(args[1])) - 1
-		if i == len(tbl.val) {
-			return []any{nil}, nil
-		} else if i > len(tbl.val) || i < 0 {
+	size, err := tabLen(vm, tbl)
+	if err != nil {
+		return nil, err
+	}
+	pos := size
+	if len(args) > 1 {
+		pos = toInt(args[1])
+		// like Lua, size+1 is allowed and so is 0 when the table is empty
+		if pos != size && uint64(pos)-1 > uint64(size) {
 			return nil, argumentErr(2, "table.remove", errors.New("position out of bounds"))
 		}
 	}
-	value := tbl.val[i]
-	tbl.val = slices.Delete(tbl.val, i, i+1)
-	return []any{value}, nil
+	if tbl.metatable == nil && pos >= 1 && pos <= int64(len(tbl.val)) {
+		value := tbl.val[pos-1]
+		tbl.val = slices.Delete(tbl.val, int(pos-1), int(pos))
+		tbl.trimArray()
+		return []any{value}, nil
+	}
+	value, err := tabGet(vm, tbl, pos)
+	if err != nil {
+		return nil, err
+	}
+	for ; pos < size; pos++ { // move down elements
+		next, err := tabGet(vm, tbl, pos+1)
+		if err != nil {
+			return nil, err
+		} else if err := tabSet(vm, tbl, pos, next); err != nil {
+			return nil, err
+		}
+	}
+	return []any{value}, tabSet(vm, tbl, pos, nil)
 }
 
 func stdTablePack(_ *VM, args []any) ([]any, error) {
@@ -442,10 +546,36 @@ func stdTableSort(vm *VM, args []any) ([]any, error) {
 		return nil, err
 	}
 	tbl := args[0].(*Table)
-	if len(args) > 1 {
-		return []any{}, sortTableFunc(vm, args[1], tbl.val)
+	n, err := tabLen(vm, tbl)
+	if err != nil {
+		return nil, err
 	}
-	return []any{}, sortTableDefault(vm, tbl.val)
+	// a table without metamethods is sorted in place, otherwise the values are read
+	// and written back through __index and __newindex like Lua does.
+	vals := tbl.val
+	inPlace := tbl.metatable == nil && n == int64(len(tbl.val))
+	if !inPlace {
+		vals = make([]any, n)
+		for i := range n {
+			if vals[i], err = tabGet(vm, tbl, i+1); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(args) > 1 && args[1] != nil {
+		err = sortTableFunc(vm, args[1], vals)
+	} else {
+		err = sortTableDefault(vm, vals)
+	}
+	if err != nil || inPlace {
+		return []any{}, err
+	}
+	for i, val := range vals {
+		if err := tabSet(vm, tbl, int64(i+1), val); err != nil {
+			return nil, err
+		}
+	}
+	return []any{}, nil
 }
 
 func sortTableFunc(vm *VM, fn any, tbl []any) error {
@@ -484,26 +614,41 @@ func sortTableDefault(vm *VM, tbl []any) error {
 	return err
 }
 
-func stdTableUnpack(_ *VM, args []any) ([]any, error) {
+// maxUnpack is the most values table.unpack returns, like Lua's stack limit.
+const maxUnpack = 1_000_000
+
+func stdTableUnpack(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "table.unpack", "table", "~number", "~number"); err != nil {
 		return nil, err
 	}
 	tbl := args[0].(*Table)
-	i := 0
-	j := len(tbl.val)
-	if len(args) > 1 {
-		i = max(int(toInt(args[1]))-1, 0)
+	i := int64(1)
+	if len(args) > 1 && args[1] != nil {
+		i = toInt(args[1])
 	}
-	if i >= len(tbl.val) {
+	j, err := tabLen(vm, tbl)
+	if err != nil {
+		return nil, err
+	} else if len(args) > 2 && args[2] != nil {
+		j = toInt(args[2])
+	}
+	if i > j {
 		return []any{}, nil
+	} else if n := uint64(j) - uint64(i); n >= maxUnpack {
+		return nil, errors.New("too many results to unpack")
 	}
-	if len(args) > 2 {
-		j = min(int(toInt(args[2])), len(tbl.val))
+	// values outside the array part, or past its end, are still returned as nil
+	vals := make([]any, 0, j-i+1)
+	for k := i; ; k++ {
+		val, err := tabGet(vm, tbl, k)
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, val)
+		if k == j {
+			return vals, nil
+		}
 	}
-	if j <= i {
-		return []any{}, nil
-	}
-	return tbl.val[i:j], nil
 }
 
 func argsToTableValues(clargs []string) ([]any, map[any]any) {

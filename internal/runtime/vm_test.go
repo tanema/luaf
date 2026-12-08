@@ -874,7 +874,7 @@ func TestVM_Eval(t *testing.T) {
 				bytecode.IABx(bytecode.FORLOOP, 1, 4),
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 			},
-			err: errors.New("0 step in numerical for"),
+			err: errors.New("'for' step is zero"),
 		},
 		{
 			desc: "FOR bad var",
@@ -1238,19 +1238,19 @@ func TestVM_ExplistWantExcess(t *testing.T) {
 		assert.Equal(t, []any{int64(1), int64(2), "1,2,3"}, result)
 	})
 
-	t.Run("generic for with more values than the f,s,control triple", func(t *testing.T) {
+	t.Run("generic for with more values than the f,s,control,closing values", func(t *testing.T) {
 		t.Parallel()
 		result := run(t, `
 			local order = {}
 			local function mark(n, ret) table.insert(order, n) return ret end
 			local t = {10, 20}
 			local seen = {}
-			for k in mark(1, next), mark(2, t), mark(3, nil), mark(4, "unused") do
+			for k in mark(1, next), mark(2, t), mark(3, nil), mark(4, nil), mark(5, "unused") do
 				seen[#seen+1] = k
 			end
 			return table.concat(order, ","), table.concat(seen, ",")
 		`)
-		assert.Equal(t, []any{"1,2,3,4", "1,2"}, result)
+		assert.Equal(t, []any{"1,2,3,4,5", "1,2"}, result)
 	})
 }
 

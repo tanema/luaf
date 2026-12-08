@@ -168,11 +168,7 @@ func toNumber(in any, base int) any {
 		str := strings.TrimSpace(tin)
 		if hexNumberPattern.MatchString(str) {
 			if !strings.ContainsAny(str, ".pP") {
-				ival, err := strconv.ParseInt(str, 0, 64)
-				if err != nil {
-					return nil
-				}
-				return ival
+				return parseHexInt(str)
 			}
 			if !strings.ContainsAny(str, "pP") {
 				str += "p0" // Go requires an exponent on hex floats, Lua does not
@@ -191,8 +187,12 @@ func toNumber(in any, base int) any {
 				return fval
 			}
 			ival, err := strconv.ParseInt(str, 10, 64)
-			if err != nil {
-				return nil
+			if err != nil { // like Lua, an integer too large for int64 becomes a float
+				fval, ferr := strconv.ParseFloat(str, 64)
+				if ferr != nil && !errors.Is(ferr, strconv.ErrRange) {
+					return nil
+				}
+				return fval
 			}
 			return ival
 		}
@@ -205,6 +205,22 @@ func toNumber(in any, base int) any {
 	default:
 		return nil
 	}
+}
+
+// parseHexInt parses a hexadecimal integer like 0x10 or -0XFF. Like Lua it wraps
+// around modulo 2^64 instead of overflowing, so 0xffffffffffffffff is -1.
+func parseHexInt(str string) int64 {
+	neg := strings.HasPrefix(str, "-")
+	str = strings.TrimLeft(str, "+-")
+	var val uint64
+	for _, ch := range str[2:] { // skip 0x
+		digit, _ := strconv.ParseUint(string(ch), 16, 8)
+		val = val*16 + digit
+	}
+	if neg {
+		return -int64(val)
+	}
+	return int64(val)
 }
 
 // ToString will format a vm value to a printable string.
@@ -505,6 +521,9 @@ func eq(vm *VM, lVal, rVal any) (bool, error) {
 	case *VM:
 		rvm, ok := rVal.(*VM)
 		return ok && tlval == rvm, nil
+	case *File:
+		rfile, ok := rVal.(*File)
+		return ok && tlval == rfile, nil
 	default:
 		return false, nil
 	}

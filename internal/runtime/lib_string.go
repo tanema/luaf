@@ -81,6 +81,11 @@ func strArith(op parse.MetaMethod) *GoFunc {
 				}
 				return []any{res}, err
 			}
+			// like Lua, a string operand that cannot be converted defers to the
+			// metamethod of the other operand, so "5" + obj calls obj's __add.
+			if method := findMetavalue(op, rval); method != nil && !isString(rval) {
+				return vm.call(method, []any{lval, rval})
+			}
 			return nil, fmt.Errorf("cannot %v %v and %v", op, typeName(lval), typeName(rval))
 		},
 	}
@@ -141,7 +146,7 @@ func stdStringDump(_ *VM, args []any) ([]any, error) {
 	}
 	strip := false
 	if len(args) > 1 {
-		strip = toBool(args[0])
+		strip = toBool(args[1])
 	}
 
 	data, err := fn.Dump(strip)
@@ -431,7 +436,7 @@ func stdStringGSub(vm *VM, args []any) ([]any, error) {
 			if len(matches) > 1 {
 				key = matchValue(matches[1])
 			}
-			val, err := vm.index(tval, nil, key)
+			val, err := vm.index(tval, key)
 			if err != nil {
 				return nil, err
 			}
@@ -765,7 +770,11 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 				}
 				continue
 			}
-			if _, err := fmt.Fprintf(&buf, string(fmtSpec)+string(fmtKind), toInt(arg)); err != nil {
+			var val any = toInt(arg)
+			if fmtKind == 'o' || fmtKind == 'x' || fmtKind == 'X' {
+				val = uint64(toInt(arg)) // like C, these print the value as unsigned
+			}
+			if _, err := fmt.Fprintf(&buf, string(fmtSpec)+string(fmtKind), val); err != nil {
 				return "", err
 			}
 		case 'a', 'A', 'e', 'E', 'f', 'F', 'g', 'G':

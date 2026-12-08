@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -23,9 +24,11 @@ type (
 		tbcValues    []int64          // values that require closing
 		framePointer int64            // stack pointer to 0 of the running frame
 		pc           int64
-		finish       bool // frame was called from Go and was linked to prev after a yield
-		protected    bool // finish frame was called by xpcall and should catch errors
-		handler      any  // xpcall message handler for a protected frame
+		finish       bool  // frame was called from Go and was linked to prev after a yield
+		protected    bool  // finish frame was called by xpcall and should catch errors
+		handler      any   // xpcall message handler for a protected frame
+		closeErr     error // pending error for the rest of the __close calls when one yielded
+		unwinding    bool  // a __close yielded while the frame was unwound by an error
 	}
 	callInfo struct {
 		parse.LineInfo
@@ -55,6 +58,7 @@ type (
 		nny         int
 		resumeDepth int
 		handlers    []any // message handlers of active xpcalls, innermost last
+		inHandler   int   // number of running message handlers
 
 		status threadstate
 
@@ -82,6 +86,9 @@ const (
 )
 
 const (
+	// maxTagLoop limits __index and __newindex chains, like Lua's MAXTAGLOOP, so a
+	// table that is its own __index raises an error instead of looping forever.
+	maxTagLoop             = 2000
 	maxResumeDepth         = 200
 	coroutineStackSize     = 32
 	coroutineCallStackSize = 8
@@ -106,6 +113,88 @@ var forNumMsgs = []string{
 	"bad 'for' initial value (number expected, got %v)",
 	"bad 'for' limit (number expected, got %v)",
 	"bad 'for' step (number expected, got %v)",
+}
+
+// forPrep prepares the numeric for loop with its initial value, limit and step at
+// base, following Lua: when the initial value and step are integers the loop is an
+// integer loop and base+1 is replaced by the number of iterations left, computed
+// up front so the loop never overflows. Otherwise all three are floats. It returns
+// whether the loop runs at all; when it does base holds the first value.
+func (vm *VM) forPrep(base int64) (bool, error) {
+	nums := make([]any, 3)
+	for i := range nums {
+		val := vm.Stack[base+int64(i)]
+		if isString(val) {
+			val = toNumber(val, 10)
+		}
+		if !isNumber(val) {
+			return false, fmt.Errorf(forNumMsgs[i], nameOfType(vm.Stack[base+int64(i)]))
+		}
+		nums[i] = val
+	}
+
+	init, initIsInt := vm.Stack[base].(int64)
+	step, stepIsInt := vm.Stack[base+2].(int64)
+	if initIsInt && stepIsInt {
+		if step == 0 {
+			return false, errors.New("'for' step is zero")
+		}
+		limit, runs := forLimit(init, nums[1], step)
+		if !runs {
+			return false, nil
+		}
+		var count uint64
+		if step > 0 {
+			count = (uint64(limit) - uint64(init)) / uint64(step)
+		} else {
+			// -(step+1)+1 avoids overflowing when step is math.mininteger
+			count = (uint64(init) - uint64(limit)) / (uint64(-(step + 1)) + 1)
+		}
+		vm.Stack[base+1] = int64(count)
+		return true, nil
+	}
+
+	finit, flimit, fstep := toFloat(nums[0]), toFloat(nums[1]), toFloat(nums[2])
+	if fstep == 0 {
+		return false, errors.New("'for' step is zero")
+	} else if (fstep > 0 && flimit < finit) || (fstep < 0 && finit < flimit) {
+		return false, nil
+	}
+	vm.Stack[base], vm.Stack[base+1], vm.Stack[base+2] = finit, flimit, fstep
+	return true, nil
+}
+
+// forLimit converts the limit of an integer loop to an integer, flooring or
+// ceiling a float limit in the direction of the loop and clipping it to the
+// integer range. It returns false when the loop does not run.
+func forLimit(init int64, limit any, step int64) (int64, bool) {
+	ilimit, isInt := limit.(int64)
+	if !isInt {
+		flimit := toFloat(limit)
+		if step > 0 {
+			flimit = math.Floor(flimit)
+		} else {
+			flimit = math.Ceil(flimit)
+		}
+		switch {
+		case flimit >= -math.MinInt64: // too large, also +inf
+			if step < 0 {
+				return 0, false
+			}
+			ilimit = math.MaxInt64
+		case flimit < math.MinInt64 || math.IsNaN(flimit): // too small, also -inf
+			if step > 0 {
+				return 0, false
+			}
+			ilimit = math.MinInt64
+		default:
+			ilimit = int64(flimit)
+		}
+	}
+	if step > 0 {
+		return ilimit, init <= ilimit
+	}
+	return ilimit, init >= ilimit
 }
 
 func (interrupt *Interrupt) Error() string {
@@ -280,7 +369,12 @@ func (vm *VM) Eval(fn *parse.FnProto) ([]any, error) {
 }
 
 func (vm *VM) pushCallstack(name, filename string, li parse.LineInfo) error {
-	if vm.callDepth+1 >= conf.MAXCALLDEPTH {
+	limit := int64(conf.MAXCALLDEPTH)
+	if vm.inHandler > 0 {
+		// like Lua, error handlers get 10% extra room so they can handle a stack overflow
+		limit = limit / 10 * 11
+	}
+	if vm.callDepth+1 >= limit {
 		return errors.New("stack overflow")
 	}
 	ensureSize(&vm.callStack, int(vm.callDepth+1))
@@ -338,7 +432,12 @@ func (vm *VM) resume(caller *VM, params []any) ([]any, error) {
 		vm.yielding = false
 		vm.yieldVals = nil
 		vm.handlers = protectedHandlers(f)
-		if f, res, err = vm.finishOp(f, params); err == nil && f != nil {
+		f, res, err = vm.finishOp(f, params)
+		if err != nil && f != nil && !vm.yielding {
+			// an error finishing the instruction is raised in f like any other
+			f, res, err = vm.unwind(f, vm.handleError(newRuntimeErr(vm, f.lineInfo(), err)))
+		}
+		if err == nil && f != nil {
 			f.pc++
 			res, err = vm.eval(f, false)
 		}
@@ -367,11 +466,14 @@ func (vm *VM) closeSuspended() error {
 	defer func() {
 		vm.nny--
 		vm.status = threadStateDead
-		vm.startFn, vm.yieldFrame, vm.yielding, vm.yieldVals = nil, nil, false, nil
 	}()
 
+	// clear the state of the last yield first, closing the values runs code that
+	// must not see it as a new yield.
+	frames := vm.yieldFrame
+	vm.startFn, vm.yieldFrame, vm.yielding, vm.yieldVals = nil, nil, false, nil
 	var err error
-	for f := vm.yieldFrame; f != nil; f = f.prev {
+	for f := frames; f != nil; f = f.prev {
 		err = vm.closeTBC(f, 0, err)
 		vm.closeUpvalues(f)
 	}
@@ -452,6 +554,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			bReg, cReg := bytecode.GetB(instruction), bytecode.GetC(instruction)
 			bVal := vm.get(f, bReg, false)
 			cVal := vm.get(f, cReg, false)
+			if op == bytecode.UNM || op == bytecode.BNOT {
+				cVal = bVal // unary metamethods receive the operand twice, like Lua
+			}
 			var val any
 			if val, err = arith(vm, bytecodeToMetaMethod[op], bVal, cVal); err != nil {
 				err = vm.annotateArithErr(f, bytecodeToMetaMethod[op], bVal, bReg, cReg, err)
@@ -509,7 +614,12 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 		case bytecode.JMP:
 			f.pc += bytecode.GetJump(instruction)
 		case bytecode.CLOSE:
-			if err = vm.closeTBC(f, f.framePointer+bytecode.GetA(instruction), nil); err != nil {
+			err = vm.closeTBC(f, f.framePointer+bytecode.GetA(instruction), f.closeErr)
+			if vm.yielding { // CLOSE runs again once the __close returns
+				goto VM_ERROR
+			}
+			f.closeErr = nil
+			if err != nil {
 				goto VM_ERROR
 			}
 			vm.closeRange(f, bytecode.GetA(instruction))
@@ -584,7 +694,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			} else if tbl, isTbl := val.(*Table); isTbl {
 				if method := findMetavalue(parse.MetaLen, tbl); method != nil {
 					var res []any
-					res, err = vm.call(method, []any{tbl})
+					res, err = vm.call(method, []any{tbl, tbl})
 					if err != nil {
 						goto VM_ERROR
 					} else if len(res) > 0 {
@@ -609,7 +719,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			tblReg := bytecode.GetB(instruction)
 			tbl := vm.get(f, tblReg, false)
 			var val any
-			if val, err = vm.index(tbl, nil, vm.get(f, keyIdx, keyK)); err != nil {
+			if val, err = vm.index(tbl, vm.get(f, keyIdx, keyK)); err != nil {
 				err = vm.annotate(f, tblReg, err)
 				goto VM_ERROR
 			} else if err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val); err != nil {
@@ -619,7 +729,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			tblReg := bytecode.GetB(instruction)
 			tbl := vm.get(f, tblReg, false)
 			var val any
-			if val, err = vm.index(tbl, nil, bytecode.GetC(instruction)); err != nil {
+			if val, err = vm.index(tbl, bytecode.GetC(instruction)); err != nil {
 				err = vm.annotate(f, tblReg, err)
 				goto VM_ERROR
 			} else if err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val); err != nil {
@@ -629,7 +739,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			tblReg := bytecode.GetB(instruction)
 			tbl := vm.get(f, tblReg, false)
 			var val any
-			if val, err = vm.index(tbl, nil, f.fn.GetConst(bytecode.GetC(instruction))); err != nil {
+			if val, err = vm.index(tbl, f.fn.GetConst(bytecode.GetC(instruction))); err != nil {
 				err = vm.annotate(f, tblReg, err)
 				goto VM_ERROR
 			} else if err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val); err != nil {
@@ -711,6 +821,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			for i := range nvals {
 				tbl.val[i+index] = vm.get(f, start+i, false)
 			}
+			tbl.trimArray()
 			vm.top = f.framePointer + itbl + 1
 		case bytecode.GETUPVAL:
 			err = vm.setStack(f.framePointer+bytecode.GetA(instruction), f.upvals[bytecode.GetB(instruction)].Get())
@@ -722,7 +833,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			upIdx := bytecode.GetB(instruction)
 			tbl := f.upvals[upIdx].Get()
 			var val any
-			if val, err = vm.index(tbl, nil, vm.get(f, keyIdx, keyK)); err != nil {
+			if val, err = vm.index(tbl, vm.get(f, keyIdx, keyK)); err != nil {
 				err = vm.annotateUpvalue(f, upIdx, err)
 				goto VM_ERROR
 			} else if err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val); err != nil {
@@ -747,7 +858,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			var fn any
 			if err = vm.setStack(f.framePointer+bytecode.GetA(instruction)+1, tbl); err != nil {
 				goto VM_ERROR
-			} else if fn, err = vm.index(tbl, nil, f.fn.GetConst(bytecode.GetC(instruction))); err != nil {
+			} else if fn, err = vm.index(tbl, f.fn.GetConst(bytecode.GetC(instruction))); err != nil {
 				err = vm.annotate(f, tblReg, err)
 				goto VM_ERROR
 			} else if err = vm.setStack(f.framePointer+bytecode.GetA(instruction), fn); err != nil {
@@ -781,6 +892,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 						goto VM_ERROR
 					}
 					fnVal = metaFn
+					if nargs < 0 { // arguments run up to top, count them before shifting
+						nargs = vm.top - ifn - 1
+					}
 					for i := nargs; i >= 1; i-- {
 						if err = vm.setStack(ifn+i+1, vm.Stack[ifn+i]); err != nil {
 							goto VM_ERROR
@@ -938,68 +1052,29 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			}
 			err = vm.setStack(f.framePointer+bytecode.GetA(instruction), &Closure{val: cls, upvalues: closureUpvals})
 		case bytecode.FORPREP:
-			ivar := bytecode.GetA(instruction)
-			hasFloat := false
-			for i := ivar; i <= ivar+2; i++ {
-				val := vm.get(f, i, false)
-				switch val.(type) {
-				case int64:
-				case float64:
-					hasFloat = true
-				default:
-					err = fmt.Errorf(forNumMsgs[i-ivar], nameOfType(val))
-					goto VM_ERROR
-				}
-			}
-
-			if hasFloat {
-				for i := ivar; i <= ivar+2; i++ {
-					if _, ok := vm.get(f, i, false).(int64); !ok {
-						fVal := toFloat(vm.get(f, i, false))
-						if err = vm.setStack(f.framePointer+i, fVal); err != nil {
-							goto VM_ERROR
-						}
-					}
-				}
-			}
-
-			if step := vm.get(f, ivar+2, false); toInt(step) == 0 {
-				err = errors.New("0 step in numerical for")
+			base := f.framePointer + bytecode.GetA(instruction)
+			var runs bool
+			if runs, err = vm.forPrep(base); err != nil {
 				goto VM_ERROR
+			} else if !runs {
+				f.pc += bytecode.GetBx(instruction) + 1 // skip the loop including FORLOOP
 			}
-
-			i := vm.get(f, ivar, false)
-			step := vm.get(f, ivar+2, false)
-			if iVal, isInt := i.(int64); isInt {
-				stepVal := step.(int64)
-				err = vm.setStack(f.framePointer+ivar, iVal-stepVal)
-			} else {
-				iVal := i.(float64)
-				stepVal := step.(float64)
-				err = vm.setStack(f.framePointer+ivar, iVal-stepVal)
-			}
-
-			f.pc += bytecode.GetBx(instruction)
 		case bytecode.FORLOOP:
-			ivar := bytecode.GetA(instruction)
-			i := vm.get(f, ivar, false)
-			limit := vm.get(f, ivar+1, false)
-			step := vm.get(f, ivar+2, false)
-			if iVal, isInt := i.(int64); isInt {
-				stepVal := step.(int64)
-				err = vm.setStack(f.framePointer+ivar, iVal+stepVal)
+			base := f.framePointer + bytecode.GetA(instruction)
+			if idx, isInt := vm.Stack[base].(int64); isInt {
+				// integer loop, base+1 holds the remaining iterations
+				if count := uint64(vm.Stack[base+1].(int64)); count > 0 {
+					vm.Stack[base+1] = int64(count - 1)
+					vm.Stack[base] = idx + vm.Stack[base+2].(int64)
+					f.pc -= bytecode.GetBx(instruction)
+				}
 			} else {
-				iVal := i.(float64)
-				stepVal := step.(float64)
-				err = vm.setStack(f.framePointer+ivar, iVal+stepVal)
-			}
-			i = vm.get(f, ivar, false)
-
-			check := (toFloat(step) > 0 && toFloat(i) <= toFloat(limit)) ||
-				(toFloat(step) < 0 && toFloat(i) >= toFloat(limit))
-
-			if check {
-				f.pc -= bytecode.GetBx(instruction)
+				step := vm.Stack[base+2].(float64)
+				limit := vm.Stack[base+1].(float64)
+				if idx := vm.Stack[base].(float64) + step; (step > 0 && idx <= limit) || (step < 0 && limit <= idx) {
+					vm.Stack[base] = idx
+					f.pc -= bytecode.GetBx(instruction)
+				}
 			}
 		case bytecode.TFORCALL:
 			idx := bytecode.GetA(instruction)
@@ -1115,22 +1190,26 @@ func (vm *VM) ensureStackSize(index int64) error {
 	return nil
 }
 
-func (vm *VM) index(source, table, key any) (any, error) {
-	if table == nil {
-		table = source
-	}
-	tbl, isTable := table.(*Table)
-	if isTable {
-		res, err := tbl.Get(key)
-		if err != nil {
-			return nil, err
-		} else if res != nil {
-			return res, nil
+func (vm *VM) index(source, key any) (any, error) {
+	table := source
+	for range maxTagLoop {
+		tbl, isTable := table.(*Table)
+		if isTable {
+			res, err := tbl.Get(key)
+			if err != nil {
+				return nil, err
+			} else if res != nil {
+				return res, nil
+			}
 		}
-	}
-	metatable := getMetatable(table)
-	mIndex := string(parse.MetaIndex)
-	if metatable != nil && metatable.hashtable[mIndex] != nil {
+		metatable := getMetatable(table)
+		mIndex := string(parse.MetaIndex)
+		if metatable == nil || metatable.hashtable[mIndex] == nil {
+			if isTable {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("attempt to index a %v value", nameOfType(table))
+		}
 		switch metaVal := metatable.hashtable[mIndex].(type) {
 		case *GoFunc, *Closure:
 			if res, err := vm.call(metaVal, []any{source, key}); err != nil {
@@ -1140,40 +1219,40 @@ func (vm *VM) index(source, table, key any) (any, error) {
 			}
 			return nil, nil
 		default:
-			return vm.index(source, metaVal, key)
+			table = metaVal
 		}
 	}
-	if isTable {
-		return nil, nil
-	}
-	return nil, fmt.Errorf("attempt to index a %v value", nameOfType(table))
+	return nil, errors.New("'__index' chain too long; possible loop")
 }
 
 func (vm *VM) newIndex(table, key, value any) error {
-	tbl, isTbl := table.(*Table)
-	if isTbl {
-		res, err := tbl.Get(key)
-		if err != nil {
-			return err
-		} else if res != nil {
-			return tbl.Set(key, value)
+	for range maxTagLoop {
+		tbl, isTbl := table.(*Table)
+		if isTbl {
+			res, err := tbl.Get(key)
+			if err != nil {
+				return err
+			} else if res != nil {
+				return tbl.Set(key, value)
+			}
 		}
-	}
-	metatable := getMetatable(table)
-	mNewIndex := string(parse.MetaNewIndex)
-	if metatable != nil && metatable.hashtable[mNewIndex] != nil {
+		metatable := getMetatable(table)
+		mNewIndex := string(parse.MetaNewIndex)
+		if metatable == nil || metatable.hashtable[mNewIndex] == nil {
+			if isTbl {
+				return tbl.Set(key, value)
+			}
+			return fmt.Errorf("attempt to index a %v value", nameOfType(table))
+		}
 		switch metaVal := metatable.hashtable[mNewIndex].(type) {
 		case *GoFunc, *Closure:
 			_, err := vm.call(metaVal, []any{table, key, value})
 			return err
 		default:
-			return vm.newIndex(metaVal, key, value)
+			table = metaVal
 		}
 	}
-	if isTbl {
-		return tbl.Set(key, value)
-	}
-	return fmt.Errorf("attempt to index a %v value", nameOfType(table))
+	return errors.New("'__newindex' chain too long; possible loop")
 }
 
 func (vm *VM) delegateMetamethodBinop(op parse.MetaMethod, lval, rval any) (bool, []any, error) {
@@ -1263,7 +1342,12 @@ func (vm *VM) closureFrame(prev *frame, cls *Closure, ifn int64) (*frame, error)
 func (vm *VM) ret(f *frame, addr, nret int64) (*frame, []any, error) {
 	if len(f.tbcValues) > 0 {
 		vm.top = max(vm.top, addr+nret) // keep return values below calls to __close
-		if err := vm.closeTBC(f, 0, nil); err != nil {
+		err := vm.closeTBC(f, 0, f.closeErr)
+		if vm.yielding { // the return runs again once the __close returns
+			return f, nil, err
+		}
+		f.closeErr = nil
+		if err != nil {
 			return f, nil, err
 		}
 	}
@@ -1291,6 +1375,11 @@ func (vm *VM) ret(f *frame, addr, nret int64) (*frame, []any, error) {
 // yielded before it could return them. The pc is left on the instruction so that
 // the caller advances it.
 func (vm *VM) finishOp(f *frame, vals []any) (*frame, []any, error) {
+	if f.unwinding { // a __close yielded during an error, raise it again to keep unwinding
+		err := f.closeErr
+		f.unwinding, f.closeErr = false, nil
+		return f, nil, err
+	}
 	instruction := f.fn.ByteCodes[f.pc]
 	dst := f.framePointer + bytecode.GetA(instruction)
 	var first any
@@ -1298,6 +1387,9 @@ func (vm *VM) finishOp(f *frame, vals []any) (*frame, []any, error) {
 		first = vals[0]
 	}
 	switch op := bytecode.GetOp(instruction); op {
+	case bytecode.RETURN, bytecode.RETURN0, bytecode.RETURN1, bytecode.CLOSE:
+		f.pc-- // a __close yielded, run the instruction again to close the rest
+		return f, nil, nil
 	case bytecode.CALL, bytecode.TAILCALL:
 		vm.popCallstack()
 		vm.top = dst
@@ -1416,6 +1508,11 @@ func (vm *VM) yieldedCallFrame() *frame {
 func (vm *VM) unwind(f *frame, err error) (*frame, []any, error) {
 	for f != nil {
 		err = vm.closeTBC(f, 0, err)
+		if vm.yielding { // unwinding continues from f once the __close returns
+			f.unwinding = true
+			vm.linkYieldedFrames(f)
+			return nil, nil, err
+		}
 		vm.cleanup(f, f.framePointer-1)
 		if !f.protected || !f.finish {
 			f = f.prev
@@ -1428,6 +1525,14 @@ func (vm *VM) unwind(f *frame, err error) (*frame, []any, error) {
 		return vm.finishOp(f.prev, []any{false, getErrVal(err)})
 	}
 	return nil, nil, err
+}
+
+// lineInfo returns the position of the instruction the frame is at.
+func (f *frame) lineInfo() parse.LineInfo {
+	if f.pc >= 0 && f.pc < int64(len(f.fn.LineTrace)) {
+		return f.fn.LineTrace[f.pc]
+	}
+	return parse.LineInfo{}
 }
 
 // protectedHandlers returns the message handlers of the xpcalls that yielded with
@@ -1456,7 +1561,8 @@ func (vm *VM) setForValues(f *frame, instruction uint32, values []any) error {
 		if i < int64(len(values)) {
 			val = values[i]
 		}
-		if err := vm.setStack(f.framePointer+idx+i+3, val); err != nil {
+		// loop variables follow the iterator, state, control and closing value
+		if err := vm.setStack(f.framePointer+idx+i+4, val); err != nil {
 			return err
 		}
 	}
@@ -1497,7 +1603,9 @@ func (vm *VM) toString(val any) (string, error) {
 
 func (vm *VM) cleanShutdown(f *frame) {
 	for f != nil {
+		vm.nny++ // exiting, __close cannot yield
 		_ = vm.closeTBC(f, 0, nil)
+		vm.nny--
 		vm.cleanup(f, f.framePointer-1)
 		f = f.prev
 	}
@@ -1514,8 +1622,11 @@ func (vm *VM) Close() error {
 		_ = lineReader.Close()
 		lineReader = nil
 	}
-	_, err := stdIOClose(vm, nil)
-	return err
+	// like Lua the standard streams stay open, pending buffered output is written
+	if err := defaultOutput.Flush(); err != nil {
+		return err
+	}
+	return Stdout.Flush()
 }
 
 func (vm *VM) closeUpvalues(f *frame) {
@@ -1545,10 +1656,13 @@ func (vm *VM) closeTBC(f *frame, from int64, err error) error {
 			errVal = getErrVal(err)
 		}
 		vm.top = max(vm.top, idx+1) // keep the call from overwriting live values
-		vm.nny++
 		_, closeErr := vm.call(method, []any{val, errVal})
-		vm.nny--
-		if closeErr != nil {
+		if vm.yielding {
+			// the value was already removed, the rest is closed with the pending
+			// error once the coroutine resumes and the instruction runs again.
+			f.closeErr = err
+			return closeErr
+		} else if closeErr != nil {
 			err = closeErr
 		}
 	}

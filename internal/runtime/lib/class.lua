@@ -20,6 +20,7 @@ return function(parent)
   local super = parent or object
   local child = {
     super = super,
+    __close = super.__close,
     __gc = super.__gc,
     __newindex = super.__newindex,
     __mode = super.__mode,

@@ -695,8 +695,22 @@ digitScan:
 		}
 	}
 
+	if isHex { // like Lua, hex integers wrap around modulo 2^64
+		var uvalue uint64
+		for _, ch := range strings.ReplaceAll(text[2:], "_", "") {
+			digit, err := strconv.ParseUint(string(ch), 16, 8)
+			if err != nil {
+				return nil, lex.err(fmt.Errorf("malformed number near '%s'", text))
+			}
+			uvalue = uvalue*16 + digit
+		}
+		return &token{Kind: tokenInteger, IntVal: int64(uvalue), LineInfo: linfo}, nil
+	}
 	ivalue, err := strconv.ParseInt(strNum, 0, 64)
-	if err != nil {
+	if errors.Is(err, strconv.ErrRange) { // like Lua, a decimal integer too large becomes a float
+		fval, _ := strconv.ParseFloat(strings.ReplaceAll(strNum, "_", ""), 64)
+		return &token{Kind: tokenFloat, FloatVal: fval, LineInfo: linfo}, nil
+	} else if err != nil {
 		return nil, lex.err(fmt.Errorf("malformed number near '%s'", text))
 	}
 	return &token{

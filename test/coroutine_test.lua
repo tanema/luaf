@@ -849,6 +849,24 @@ function coroutineTests.testConcatErrorAfterYield()
   t.assert.Eq({ false, "bad concat", "ab1" }, { co() })
 end
 
+function coroutineTests.testErrorFinishingInstructionAfterYieldIsCatchable()
+  local obj = setmetatable({}, {
+    __concat = function()
+      coroutine.yield()
+      return {} -- cannot be concatenated with the remaining "a"
+    end,
+  })
+  local co = coroutine.wrap(function()
+    local ok, err = pcall(function() return "a" .. obj .. "b" end)
+    return ok, err, "still running"
+  end)
+  co()
+  local ok, err, after = co()
+  t.assert.False(ok)
+  t.assert.Contains(err, "attempt to concatenate a table value")
+  t.assert.Eq("still running", after)
+end
+
 function coroutineTests.testYieldInsideLenMetamethod()
   local a = new(10)
   t.assert.Eq(43, run(function() return #a + 1 end, { "len" }))

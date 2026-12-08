@@ -457,23 +457,24 @@ func UndumpFnProto(buf io.Reader) (*FnProto, error) {
 
 func dumpHeader(buf *[]byte, end binary.ByteOrder) error {
 	return anyerr([]error{
-		dump(buf, end, conf.LUASIGNATURE),
+		dump(buf, end, []byte(conf.LUASIGNATURE)), // raw so a chunk starts with it
 		dump(buf, end, conf.LUAVERSION),
 		dump(buf, end, int8(conf.LUAFORMAT)),
 	})
 }
 
 func undumpHeader(buf io.Reader, end binary.ByteOrder) error {
-	var signature, version string
+	var version string
 	var format int8
+	signature := make([]byte, len(conf.LUASIGNATURE))
 	if err := anyerr([]error{
-		undump(buf, end, &signature),
+		undump(buf, end, signature),
 		undump(buf, end, &version),
 		undump(buf, end, &format),
 	}); err != nil {
 		return err
 	}
-	if signature != conf.LUASIGNATURE {
+	if string(signature) != conf.LUASIGNATURE {
 		return errors.New("invalid signature")
 	} else if version != conf.LUAVERSION {
 		return fmt.Errorf("unsupported version, current %v, found %v", conf.LUAVERSION, version)
@@ -518,9 +519,9 @@ func dumpByteCodes(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
 }
 
 func undumpByteCodes(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
-	var size int64
-	if err := undump(buf, end, &size); err != nil {
-		return fmt.Errorf("undumpFnTable: %w", err)
+	size, err := undumpSize(buf, end)
+	if err != nil {
+		return fmt.Errorf("undumpByteCodes: %w", err)
 	}
 	fn.ByteCodes = make([]uint32, size)
 	for i := range size {
@@ -560,8 +561,8 @@ func dumpConstants(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
 }
 
 func undumpConstants(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
-	var size int64
-	if err := undump(buf, end, &size); err != nil {
+	size, err := undumpSize(buf, end)
+	if err != nil {
 		return fmt.Errorf("undumpConstants: %w", err)
 	}
 	fn.Constants = make([]any, size)
@@ -611,8 +612,8 @@ func dumpUpvals(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
 }
 
 func undumpUpvals(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
-	var size int64
-	if err := undump(buf, end, &size); err != nil {
+	size, err := undumpSize(buf, end)
+	if err != nil {
 		return fmt.Errorf("undumpUpvals: %w", err)
 	}
 	fn.UpIndexes = make([]Upindex, size)
@@ -643,8 +644,8 @@ func dumpFnTable(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
 }
 
 func undumpFnTable(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
-	var size int64
-	if err := undump(buf, end, &size); err != nil {
+	size, err := undumpSize(buf, end)
+	if err != nil {
 		return fmt.Errorf("undumpFnTable: %w", err)
 	}
 	fn.FnTable = make([]*FnProto, size)
@@ -665,7 +666,10 @@ func dump(buf *[]byte, end binary.ByteOrder, val any) error {
 		float32, float64, []byte:
 		*buf, err = binary.Append(*buf, end, tval)
 	case string:
-		*buf, err = binary.Append(*buf, end, fmt.Appendf(nil, "%s\000", val))
+		// length prefixed because strings can contain any byte, including \0
+		if *buf, err = binary.Append(*buf, end, int64(len(tval))); err == nil {
+			*buf = append(*buf, tval...)
+		}
 	default:
 		return fmt.Errorf("dump: unsupported type %T", val)
 	}
@@ -678,15 +682,13 @@ func dump(buf *[]byte, end binary.ByteOrder, val any) error {
 func undump(buf io.Reader, end binary.ByteOrder, val any) error {
 	switch tval := val.(type) {
 	case *string:
-		strBuf := []byte{}
-		for {
-			var b byte
-			if err := binary.Read(buf, end, &b); err != nil {
-				return fmt.Errorf("undump string: %w", err)
-			} else if b == '\000' {
-				break
-			}
-			strBuf = append(strBuf, b)
+		size, err := undumpSize(buf, end)
+		if err != nil {
+			return fmt.Errorf("undump string: %w", err)
+		}
+		strBuf := make([]byte, size)
+		if _, err := io.ReadFull(buf, strBuf); err != nil {
+			return fmt.Errorf("undump string: %w", err)
 		}
 		*tval = string(strBuf)
 		return nil
@@ -696,6 +698,20 @@ func undump(buf io.Reader, end binary.ByteOrder, val any) error {
 		}
 		return nil
 	}
+}
+
+// maxUndumpSize bounds every length read from a binary chunk so a corrupt or
+// truncated chunk returns an error instead of allocating absurd amounts of memory.
+const maxUndumpSize = 1 << 26
+
+func undumpSize(buf io.Reader, end binary.ByteOrder) (int64, error) {
+	var size int64
+	if err := binary.Read(buf, end, &size); err != nil {
+		return 0, err
+	} else if size < 0 || size > maxUndumpSize {
+		return 0, errors.New("malformed binary chunk")
+	}
+	return size, nil
 }
 
 func anyerr(errs []error) error {

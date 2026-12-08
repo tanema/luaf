@@ -12,15 +12,11 @@ function assert(...)
   return ...
 end
 
-function loadfile(filename, mode, env)
-  local file <close>, err = io.open(filename, "r")
-  if not file then return nil, err end
-  return load(file:read("a"), "@" .. filename, mode, env)
-end
-
 function dofile(filename) return assert(loadfile(filename))() end
 
-function pairs(t)
+function pairs(...)
+  if select("#", ...) == 0 then error("bad argument #1 to 'pairs' (value expected)", 2) end
+  local t = ...
   local mt = getmetatable(t)
   if mt and mt.__pairs then
     return mt.__pairs(t)
@@ -38,7 +34,10 @@ local function ipairs_iterator(t, i)
   return nil
 end
 
-function ipairs(t) return ipairs_iterator, t, 0 end
+function ipairs(...)
+  if select("#", ...) == 0 then error("bad argument #1 to 'ipairs' (value expected)", 2) end
+  return ipairs_iterator, (...), 0
+end
 
 function print(...)
   local args = { ... }

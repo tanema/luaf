@@ -50,11 +50,10 @@ func decodeValue(val any, out reflect.Value, visiting map[*Table]bool) error {
 	}
 
 	if file, ok := val.(*File); ok && out.Type() == reflect.TypeFor[*os.File]() {
-		handle, ok := file.handle.(*os.File)
-		if !ok {
+		if file.file == nil {
 			return fmt.Errorf("cannot decode %v into *os.File", file.Path)
 		}
-		out.Set(reflect.ValueOf(handle))
+		out.Set(reflect.ValueOf(file.file))
 		return nil
 	}
 

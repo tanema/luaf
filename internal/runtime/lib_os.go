@@ -2,15 +2,8 @@ package runtime
 
 import (
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
-
-	"github.com/lestrrat-go/strftime"
 
 	"github.com/tanema/luaf/internal/i18n"
 )
@@ -54,22 +47,10 @@ func stdOSClock(_ *VM, args []any) ([]any, error) {
 func stdOSExecute(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "os.execute", "~string"); err != nil {
 		return nil, err
+	} else if len(args) == 0 || args[0] == nil {
+		return []any{true}, nil // a shell is available
 	}
-	if len(args) == 0 {
-		return []any{true}, nil
-	}
-	if err := PopenCommand(args[0].(string)).Run(); err != nil {
-		var execErr *exec.ExitError
-		if errors.As(err, &execErr) {
-			code := execErr.ExitCode()
-			if execErr.Exited() {
-				return []any{nil, "exit", int64(code)}, nil
-			}
-			return []any{nil, "signal", int64(code)}, nil
-		}
-		return []any{false, "exit", int64(1)}, nil
-	}
-	return []any{true, "exit", int64(0)}, nil
+	return execResult(PopenCommand(args[0].(string)).Run()), nil
 }
 
 func stdOSExit(_ *VM, args []any) ([]any, error) {
@@ -176,27 +157,19 @@ func stdOSRmDir(_ *VM, args []any) ([]any, error) {
 func stdOSRemove(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "os.remove", "string"); err != nil {
 		return nil, err
+	} else if err := os.Remove(args[0].(string)); err != nil {
+		return fileResult(err), nil
 	}
-	var retVals []any
-	if err := os.Remove(args[0].(string)); err != nil {
-		retVals = []any{nil, err.Error()}
-	} else {
-		retVals = []any{true}
-	}
-	return retVals, nil
+	return []any{true}, nil
 }
 
 func stdOSRename(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "os.rename", "string", "string"); err != nil {
 		return nil, err
+	} else if err := os.Rename(args[0].(string), args[1].(string)); err != nil {
+		return fileResult(err), nil
 	}
-	var retVals []any
-	if err := os.Rename(args[0].(string), args[1].(string)); err != nil {
-		retVals = []any{nil, err.Error()}
-	} else {
-		retVals = []any{true}
-	}
-	return retVals, nil
+	return []any{true}, nil
 }
 
 func stdOSSetlocale(_ *VM, args []any) ([]any, error) {
@@ -220,83 +193,12 @@ func stdOSSetlocale(_ *VM, args []any) ([]any, error) {
 	return []any{locale.String()}, nil
 }
 
+// stdOSTmpname returns the name of a new empty temporary file, like Lua's mkstemp.
 func stdOSTmpname(_ *VM, _ []any) ([]any, error) {
-	pathname := filepath.Join(os.TempDir(), strconv.Itoa(int(randSource.Uint32())))
-	return []any{pathname}, nil
-}
-
-func stdOSTime(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "os.time", "~table"); err != nil {
-		return nil, err
-	}
-	if len(args) == 0 {
-		return []any{float64(time.Now().Unix()) / 1000}, nil
-	}
-	timeTable := args[0].(*Table).hashtable
-	if timeTable["year"] == nil {
-		return nil, errors.New("field 'year' missing in the time table")
-	} else if timeTable["month"] == nil {
-		return nil, errors.New("field 'month' missing in the time table")
-	} else if timeTable["day"] == nil {
-		return nil, errors.New("field 'day' missing in the time table")
-	}
-	year := toInt(timeTable["year"])
-	month := toInt(timeTable["month"])
-	day := toInt(timeTable["day"])
-	hour := toIntWithDefault(timeTable["hour"], 12)
-	minute := toIntWithDefault(timeTable["min"], 0)
-	sec := toIntWithDefault(timeTable["sec"], 0)
-	t := time.Date(int(year), time.Month(month), int(day), int(hour), int(minute), int(sec), 0, time.Local)
-	return []any{float64(t.Unix()) / 1000}, nil
-}
-
-func stdOSDifftime(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "os.difftime", "number", "number"); err != nil {
-		return nil, err
-	}
-	return []any{toFloat(args[0]) - toFloat(args[1])}, nil
-}
-
-func stdOSDate(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "os.date", "~string", "~number"); err != nil {
-		return nil, err
-	}
-	format := "%c"
-	if len(args) > 0 {
-		format = args[0].(string)
-	}
-	fmtTime := time.Now()
-	if len(args) > 1 {
-		fmtTime = time.Unix(toInt(args[1]), 0)
-	}
-	if strings.HasPrefix(format, "!") {
-		fmtTime = fmtTime.UTC()
-	}
-	format = strings.TrimPrefix(format, "!")
-	if strings.TrimSpace(format) == "*t" {
-		tbl := NewTable(nil, map[any]any{
-			"year":   int64(fmtTime.Year()),
-			"month":  int64(fmtTime.Month()),
-			"day":    int64(fmtTime.Day()),
-			"hour":   int64(fmtTime.Hour()),
-			"min":    int64(fmtTime.Minute()),
-			"second": int64(fmtTime.Second()),
-			"wday":   int64(fmtTime.Weekday() + 1),
-			"yday":   int64(fmtTime.YearDay()),
-			"isdst":  fmtTime.IsDST(),
-		})
-		return []any{tbl}, nil
-	}
-	strf, err := strftime.New(format)
+	file, err := os.CreateTemp("", "lua_")
 	if err != nil {
-		return nil, fmt.Errorf("invalid time format '%vs'", format)
+		return nil, errors.New("unable to generate a unique filename")
 	}
-	return []any{strf.FormatString(fmtTime)}, nil
-}
-
-func toIntWithDefault(val any, def int64) int64 {
-	if val == nil {
-		return def
-	}
-	return toInt(val)
+	_ = file.Close()
+	return []any{file.Name()}, nil
 }

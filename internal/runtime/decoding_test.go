@@ -165,7 +165,7 @@ func TestFromLuaValue_Errors(t *testing.T) {
 		{name: "bad map key", val: NewTable(nil, map[any]any{"a": int64(1)}), dst: new(map[int]int)},
 		{name: "unmarshaler with non string", val: int64(1), dst: new(*i18n.Locale)},
 		{name: "unmarshaler with bad text", val: "not a locale", dst: new(*i18n.Locale)},
-		{name: "non os file into os file", val: &File{Path: "x", handle: &wcfile{}}, dst: new(*os.File)},
+		{name: "non os file into os file", val: &File{Path: "x"}, dst: new(*os.File)},
 	}
 
 	for _, tc := range testcases {

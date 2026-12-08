@@ -35,6 +35,7 @@ func createDefaultEnv(withLibs bool) *Table {
 			"error":          Fn("error", stdError),
 			"getmetatable":   Fn("getmetatable", stdGetMetatable),
 			"load":           Fn("load", stdLoad),
+			"loadfile":       Fn("loadfile", stdLoadFile),
 			"next":           Fn("next", stdNext),
 			"rawequal":       Fn("rawequal", stdRawEq),
 			"rawget":         Fn("rawget", stdRawGet),
@@ -152,6 +153,9 @@ func stdType(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "type", "value"); err != nil {
 		return []any{nil}, err
 	}
+	if _, isFile := args[0].(*File); isFile {
+		return []any{"userdata"}, nil // files are userdata in Lua, io.type tells them apart
+	}
 	return []any{typeName(args[0])}, nil
 }
 
@@ -181,10 +185,9 @@ func stdSetMetatable(_ *VM, args []any) ([]any, error) {
 		return []any{nil}, errors.New("cannot set a metatable on a table with the __metatable metamethod defined")
 	}
 	table := args[0].(*Table)
+	table.metatable = nil
 	if len(args) > 1 {
-		table.metatable = args[1].(*Table)
-	} else {
-		table.metatable = nil
+		table.metatable, _ = args[1].(*Table) // nil removes the metatable
 	}
 	return []any{table}, nil
 }
@@ -348,31 +351,58 @@ func stdLoad(vm *VM, args []any) ([]any, error) {
 
 		src += buf.String()
 	}
-	mode := parse.ModeText | parse.ModeBinary
 	if len(args) > 1 && args[1] != nil {
 		chunkname = args[1].(string)
 	}
-	if len(args) > 2 && args[2] != nil {
-		switch args[2].(string) {
-		case "b":
-			mode = parse.ModeBinary
-		case "t":
-			mode = parse.ModeText
-		}
+	var opts []any
+	if len(args) > 2 {
+		opts = args[2:]
+	}
+	return loadChunk(vm, "load", src, chunkname, opts)
+}
+
+// stdLoadFile implements loadfile(filename [, mode [, env]]).
+func stdLoadFile(vm *VM, args []any) ([]any, error) {
+	if err := assertArguments(args, "loadfile", "~string", "~string", "~value"); err != nil {
+		return nil, err
+	}
+	if len(args) == 0 || args[0] == nil {
+		return nil, errors.New("loadfile from stdin is not supported")
+	}
+	filename := args[0].(string)
+	src, err := readFileChunk(filename)
+	if err != nil {
+		return fileResult(err)[:2], nil
+	}
+	return loadChunk(vm, "loadfile", src, "@"+filename, args[1:])
+}
+
+// loadChunk compiles src for load and loadfile. opts are the optional mode and
+// env arguments: like Lua an env given as nil is used as nil, a missing env is the
+// global environment.
+func loadChunk(vm *VM, method, src, chunkname string, opts []any) ([]any, error) {
+	modeStr := "bt"
+	if len(opts) > 0 && opts[0] != nil {
+		modeStr = opts[0].(string)
+	}
+	if strings.Trim(modeStr, "bt") != "" {
+		return nil, argumentErr(3, method, errors.New("invalid mode"))
+	}
+	isBinary := strings.HasPrefix(src, "\x1b")
+	if isBinary && !strings.Contains(modeStr, "b") {
+		return []any{nil, fmt.Sprintf("attempt to load a binary chunk (mode is '%s')", modeStr)}, nil
+	} else if !isBinary && !strings.Contains(modeStr, "t") {
+		return []any{nil, fmt.Sprintf("attempt to load a text chunk (mode is '%s')", modeStr)}, nil
 	}
 	var env any = vm.env
-	if len(args) > 3 && args[3] != nil {
-		env = args[3]
+	if len(opts) > 1 {
+		env = opts[1]
 	}
-
-	fn, err := parse.Parse(chunkname, strings.NewReader(src), mode, vm.Config)
-	var retVals []any
+	fn, err := parse.Parse(chunkname, strings.NewReader(src), parse.ModeText|parse.ModeBinary, vm.Config)
 	if err != nil {
-		retVals = []any{nil, err.Error()}
-	} else {
-		retVals = []any{&Closure{val: fn, upvalues: loadedChunkUpvalues(fn, env)}}
+		return []any{nil, err.Error()}, nil //nolint:nilerr // load returns compile errors as values
 	}
-	return retVals, nil
+	return []any{&Closure{val: fn, upvalues: loadedChunkUpvalues(fn, env)}}, nil
 }
 
 func loadedChunkUpvalues(fn *parse.FnProto, env any) []*upvalueBroker {
@@ -392,7 +422,8 @@ func assertArguments(args []any, methodName string, assertions ...string) error 
 		types, optional := strings.CutPrefix(assertion, "~")
 		if i >= len(args) || (optional && args[i] == nil) {
 			if !optional {
-				return argumentErr(i+1, methodName, fmt.Errorf("%v expected", assertion))
+				expected := displayTypeNames(strings.Split(types, "|"))
+				return argumentErr(i+1, methodName, fmt.Errorf("%v expected, got no value", expected))
 			}
 			continue
 		} else if types == "value" {

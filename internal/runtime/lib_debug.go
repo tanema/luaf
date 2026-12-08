@@ -1,5 +1,7 @@
 package runtime
 
+import "strings"
+
 func createDebugLib() *Table {
 	return &Table{
 		hashtable: map[any]any{
@@ -10,12 +12,35 @@ func createDebugLib() *Table {
 	}
 }
 
-func stdDebugTraceback(vm *VM, _ []any) ([]any, error) {
-	tbl := NewTable(nil, nil)
-	for i := range vm.callDepth {
-		tbl.val = append(tbl.val, vm.callStack[i].String())
+// stdDebugTraceback implements debug.traceback([thread,] [message [, level]]). Like
+// Lua a message that is not a string or number is returned unchanged, so it can be
+// used as an xpcall message handler for error objects. The level is accepted but
+// the whole callstack is always included.
+func stdDebugTraceback(vm *VM, args []any) ([]any, error) {
+	thread := vm
+	if len(args) > 0 {
+		if th, isThread := args[0].(*VM); isThread {
+			thread, args = th, args[1:]
+		}
 	}
-	return []any{tbl}, nil
+	var msg any
+	if len(args) > 0 {
+		msg = args[0]
+	}
+	if msg != nil && !isString(msg) && !isNumber(msg) {
+		return []any{msg}, nil
+	}
+	var sb strings.Builder
+	if msg != nil {
+		sb.WriteString(ToString(msg))
+		sb.WriteString("\n")
+	}
+	sb.WriteString("stack traceback:")
+	for _, line := range thread.formatCallstack() {
+		sb.WriteString("\n")
+		sb.WriteString(line)
+	}
+	return []any{sb.String()}, nil
 }
 
 // stdDebugGetInfo implements a reduced debug.getinfo(level): only the level form

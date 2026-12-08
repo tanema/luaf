@@ -1130,7 +1130,8 @@ func (p *Parser) fornum(fn *FnProto, name *token) error {
 	// over freshly each iteration instead of sharing one upvalue for the
 	// whole loop. The outside block is the breakable one though.
 	p.beforeblock(fn)
-	loopVar := &Local{name: name.StringVal, typeDefn: types.Number, LineInfo: name.LineInfo}
+	// like Lua 5.5 the loop variable is read only
+	loopVar := &Local{name: name.StringVal, typeDefn: types.Number, LineInfo: name.LineInfo, attrConst: true}
 	if err := fn.addLocal(p, loopVar); err != nil {
 		return err
 	}
@@ -1186,8 +1187,10 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	p.beforeBreakableBlock(fn)
 	defer p.afterBreakableBlock(fn)
 
+	// hidden locals: iterator function, state, control and a closing value that is
+	// closed when the loop ends, like a <close> variable.
 	lcl0 := uint8(len(fn.Locals))
-	exprs, excess, err := p.explistWant(fn, 3)
+	exprs, excess, err := p.explistWant(fn, 4)
 	if err != nil {
 		return err
 	} else if err := fn.addLocal(p, &Local{name: "", typeDefn: &types.Function{}}); err != nil {
@@ -1195,6 +1198,8 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	} else if err := fn.addLocal(p, &Local{name: "", typeDefn: types.NewTable()}); err != nil {
 		return err
 	} else if err := fn.addLocal(p, &Local{name: "", typeDefn: types.Number}); err != nil {
+		return err
+	} else if err := fn.addLocal(p, &Local{name: "", typeDefn: types.Any, attrClose: true}); err != nil {
 		return err
 	}
 
@@ -1206,6 +1211,7 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	if err := p.dischargeDiscard(fn, iterTk, excess); err != nil {
 		return err
 	}
+	p.code(fn, bytecode.IAB(bytecode.TBC, lcl0+3, 0))
 
 	ijmp := p.code(fn, bytecode.Jump(0))
 	if err := p.next(tokenDo); err != nil {
@@ -1216,8 +1222,10 @@ func (p *Parser) forlist(fn *FnProto, firstName *token) error {
 	// over freshly each iteration instead of sharing one upvalue for the
 	// whole loop.
 	p.beforeblock(fn)
-	for _, name := range nameToks {
-		if err := fn.addLocal(p, &Local{name: name.StringVal, typeDefn: types.Any, LineInfo: name.LineInfo}); err != nil {
+	for i, name := range nameToks {
+		// like Lua 5.5 the first variable, the control variable, is read only
+		lcl := &Local{name: name.StringVal, typeDefn: types.Any, LineInfo: name.LineInfo, attrConst: i == 0}
+		if err := fn.addLocal(p, lcl); err != nil {
 			return err
 		}
 	}

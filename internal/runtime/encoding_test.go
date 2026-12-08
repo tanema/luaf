@@ -107,7 +107,7 @@ func TestToLuaValue_File(t *testing.T) {
 	require.NoError(t, err)
 	file, ok := val.(*File)
 	require.True(t, ok)
-	assert.Equal(t, os.Stdout, file.handle)
+	assert.Equal(t, os.Stdout, file.file)
 }
 
 func TestToLuaValue_Slice(t *testing.T) {

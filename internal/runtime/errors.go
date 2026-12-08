@@ -140,7 +140,9 @@ func (vm *VM) applyHandler(handler any, err error) error {
 	n := len(vm.handlers)
 	vm.handlers = append(vm.handlers, nil) // errors inside the handler are not handled again
 	vm.nny++
+	vm.inHandler++
 	res, handlerErr := vm.call(handler, []any{getErrVal(err)})
+	vm.inHandler--
 	vm.nny--
 	vm.handlers = vm.handlers[:n]
 
