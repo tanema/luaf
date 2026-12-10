@@ -36,6 +36,6 @@ func TestStdIOReadline(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []any{nil, "eof"}, res)
 
-	_, err = stdIOReadline(nil, []any{int64(1)})
+	_, err = stdIOReadline(nil, []any{NewTable(nil, nil)})
 	require.Error(t, err)
 }

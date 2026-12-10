@@ -26,7 +26,6 @@ func createStringLib() *Table {
 			"gmatch":   Fn("string.gmatch", stdStringGMatch),
 			"gsub":     Fn("string.gsub", stdStringGSub),
 			"format":   Fn("string.format", stdStringFormat),
-			"len":      Fn("string.len", stdStringLen),
 			"lower":    Fn("string.lower", stdStringLower),
 			"rep":      Fn("string.rep", stdStringRep),
 			"reverse":  Fn("string.reverse", stdStringReverse),
@@ -121,12 +120,13 @@ func stdStringByte(_ *VM, args []any) ([]any, error) {
 func stdStringChar(_ *VM, args []any) ([]any, error) {
 	var str strings.Builder
 	for i, point := range args {
-		if point != nil && !isNumber(point) {
+		num := toNumberArg(point)
+		if point != nil && num == nil {
 			return nil, argumentErr(i+1, "string.char", fmt.Errorf("number expected, got %v", typeName(point)))
 		} else if point == nil {
 			continue
 		}
-		if err := str.WriteByte(byte(toInt(point))); err != nil {
+		if err := str.WriteByte(byte(toInt(num))); err != nil {
 			return nil, err
 		}
 	}
@@ -392,8 +392,11 @@ func gsubReplacementString(vm *VM, val any) (string, error) {
 }
 
 func stdStringGSub(vm *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "string.gsub", "string", "string", "string|table|function", "~number"); err != nil {
+	err := assertArguments(args, "string.gsub", "string", "string", "string|number|table|function", "~number")
+	if err != nil {
 		return nil, err
+	} else if isNumber(args[2]) {
+		args[2] = ToString(args[2])
 	}
 	src := args[0].(string)
 	parsedPattern, err := pattern.Parse(args[1].(string))
@@ -746,6 +749,9 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 		fmtKind := tmpl[i]
 		switch tmpl[i] {
 		case 'c', 'd', 'i', 'u', 'o', 'x', 'X':
+			if num := toNumberArg(arg); num != nil {
+				arg = num
+			}
 			if !isNumber(arg) {
 				return "", fmt.Errorf("'%c', number expected, got %T", fmtKind, arg)
 			}
@@ -778,10 +784,13 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 				return "", err
 			}
 		case 'a', 'A', 'e', 'E', 'f', 'F', 'g', 'G':
+			if num := toNumberArg(arg); num != nil {
+				arg = num
+			}
 			if !isNumber(arg) {
 				return "", fmt.Errorf("'%c', number expected, got %T", fmtKind, arg)
 			}
-			if str, isNonFinite := nonFiniteString(toFloat(arg)); isNonFinite {
+			if str, isNonFinite := parse.NonFiniteString(toFloat(arg)); isNonFinite {
 				buf.WriteString(formatNonFinite(fmtSpec, flags, fmtKind, str))
 				continue
 			}
@@ -801,9 +810,19 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 					}
 				}
 			}
-			if _, err := fmt.Fprintf(&buf, string(fmtSpec)+string(fmtKind), toFloat(arg)); err != nil {
-				return "", err
+			formatted := fmt.Sprintf(string(fmtSpec)+string(fmtKind), toFloat(arg))
+			if fmtKind == 'x' || fmtKind == 'X' {
+				hex := cHexFloatExp(formatted)
+				pad := strings.Repeat(" ", len(formatted)-len(hex))
+				if strings.HasSuffix(formatted, " ") {
+					formatted = hex + pad
+				} else if strings.HasPrefix(formatted, " ") {
+					formatted = pad + hex
+				} else {
+					formatted = hex
+				}
 			}
+			buf.WriteString(formatted)
 		case 'q': // lua safe string
 			switch targ := arg.(type) {
 			case string:
@@ -811,7 +830,7 @@ func formatString(vm *VM, tmplIn string, args ...any) (string, error) {
 					return "", err
 				}
 			case float64:
-				literal := fmt.Sprint(targ)
+				literal := cHexFloatExp(fmt.Sprintf("%x", targ))
 				switch {
 				case math.IsInf(targ, 1):
 					literal = "1e9999"
@@ -934,4 +953,19 @@ flagList:
 
 func isASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
+}
+
+// cHexFloatExp rewrites the exponent of a Go hex float to C's form: Go always
+// writes at least two exponent digits (0x1p+01) where C writes the minimum (0x1p+1).
+func cHexFloatExp(str string) string {
+	trimmed := strings.TrimRight(str, " ")
+	idx := strings.LastIndexAny(trimmed, "pP")
+	if idx < 0 || idx+2 >= len(trimmed) {
+		return strings.TrimSpace(str)
+	}
+	digits := strings.TrimLeft(trimmed[idx+2:], "0")
+	if digits == "" {
+		digits = "0"
+	}
+	return strings.TrimLeft(trimmed[:idx+2], " ") + digits
 }

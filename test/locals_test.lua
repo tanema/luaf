@@ -702,4 +702,79 @@ function localsTests.testCloseInGenericFor()
   t.assert.Eq(0, numopen)
 end
 
+function localsTests.testConstUpvaluesAsIndexOperands()
+  local k <const> = "key"
+  local v <const> = "val"
+  local tbl = { key = 42 }
+  local function get(o) return o[k] end
+  local function build()
+    local junk = "junk"
+    return { x = v, [k] = junk }
+  end
+  t.assert.Eq(42, get(tbl))
+  t.assert.Eq({ x = "val", key = "junk" }, build())
+end
+
+function localsTests.testFoldedConstValues()
+  local i <const> = 2 * 3 + 1
+  local f <const> = 1.5
+  local s <const> = "str"
+  local b <const> = false
+  local n <const> = nil
+  t.assert.Eq(7, i)
+  t.assert.Eq("integer", math.type(i))
+  t.assert.Eq(1.5, f)
+  t.assert.Eq("strstr", s .. s)
+  t.assert.True(not b)
+  t.assert.Nil(n)
+  local function nested() return i + f, s end
+  t.assert.Eq({ 8.5, "str" }, { nested() })
+end
+
+function localsTests.testFoldedConstInLocalList()
+  local function two() return 2, 3 end
+  local a <const>, b, c = 1, two()
+  t.assert.Eq({ 1, 2, 3 }, { a, b, c })
+  local d, e <const>, g = 1
+  t.assert.Eq({ 1 }, { d, e, g })
+  local tbl <const>, x <const> = {}, 5
+  tbl.x = x
+  t.assert.Eq(5, tbl.x)
+end
+
+function localsTests.testFoldedConstShadowing()
+  local x = 1
+  do
+    local x <const> = 2
+    t.assert.Eq(2, x)
+    local x = 3
+    t.assert.Eq(3, x)
+  end
+  t.assert.Eq(1, x)
+  local y <const> = 1
+  local function f()
+    local y = 2
+    return y
+  end
+  t.assert.Eq(2, f())
+end
+
+function localsTests.testAssignToFoldedConst()
+  local msg = "attempt to assign to const variable 'x'"
+  t.assert.SyntaxError("local x <const> = 1; x = 2", msg)
+  t.assert.SyntaxError("local x <const> = 1; local function f() x = 2 end", msg)
+  t.assert.SyntaxError("local x <const> = 1; function x() end", msg)
+  t.assert.SyntaxError("local x <const> = 1; x += 1", msg)
+  t.assert.SyntaxError("local x <const> = 1; local y; y, x = 1, 2", msg)
+end
+
+function localsTests.testCloseWithFoldedConst()
+  local closed = false
+  do
+    local a <const>, c <close> = 1, func2close(function() closed = true end)
+    t.assert.Eq(1, a)
+  end
+  t.assert.True(closed)
+end
+
 return localsTests

@@ -223,7 +223,13 @@ function stringsTest.testStringFormat()
     string.format("%q", "-" .. string.rep("%", 2000) .. ".20s"),
     string.format('"-%20s.20s"', string.rep("%", 2000))
   )
-  t.assert.Eq("0.1", string.format("%q", 0.1))
+  t.assert.Eq("0x1.999999999999ap-4", string.format("%q", 0.1))
+  t.assert.Eq("0x1p+1", string.format("%q", 2.0))
+  for _, f in ipairs({ 0.1, 2.0, -0.0, 1 / 3, 1e300, -2.5e-300, math.huge, -math.huge }) do
+    local back = load("return " .. string.format("%q", f))()
+    t.assert.Eq("float", math.type(back))
+    t.assert.Eq(f, back)
+  end
   t.assert.Eq("nil", string.format("%q", nil))
   t.assert.Eq("true", string.format("%q", true))
   t.assert.Eq("false", string.format("%q", false))
@@ -871,6 +877,70 @@ function stringsTest.testPack()
     end
     t.assert.Error(function() return string.unpack("c0", x, #x + 2) end, "out of string")
   end
+end
+
+function stringsTest.testFloatToString()
+  t.assert.Eq("2.0", tostring(2.0))
+  t.assert.Eq("-0.0", tostring(-0.0))
+  t.assert.Eq("0.1", tostring(0.1))
+  t.assert.Eq("0.33333333333333", tostring(1 / 3))
+  t.assert.Eq("1e+15", tostring(1e15))
+  t.assert.Eq("1e+14", tostring(1e14))
+  t.assert.Eq("10000000000000.0", tostring(1e13))
+  t.assert.Eq("9.007199254741e+15", tostring(2 ^ 53))
+  t.assert.Eq("-1.5e-07", tostring(-1.5e-7))
+  t.assert.Eq("inf", tostring(math.huge))
+  t.assert.Eq("-inf", tostring(-math.huge))
+  t.assert.Eq("2", tostring(2))
+  local x = 2.0
+  t.assert.Eq("2.0", x .. "")
+  t.assert.Eq("2.0", 2.0 .. "")
+  t.assert.Eq("1.0,2,0.5", table.concat({ 1.0, 2, 0.5 }, ","))
+  t.assert.Eq("2.0|  1.0|", string.format("%s|%5s|", 2.0, 1.0))
+  t.assert.Eq("2", string.format("%g", 2.0))
+end
+
+function stringsTest.testHexFloatFormat()
+  t.assert.Eq("0x1p+0", string.format("%a", 1.0))
+  t.assert.Eq("0X1P-1", string.format("%A", 0.5))
+  t.assert.Eq("0x1.000p+0", string.format("%.3a", 1.0))
+  t.assert.Eq("      0x1p+0", string.format("%12a", 1.0))
+  t.assert.Eq("0x1p+0      ", string.format("%-12a", 1.0))
+  t.assert.Eq("0x1p+10", string.format("%a", 1024.0))
+end
+
+function stringsTest.testNumbersAsStringArguments()
+  t.assert.Eq(3, string.len(2.5))
+  t.assert.Eq(2, string.len(10))
+  t.assert.Eq("1E+15", string.upper(1e15))
+  t.assert.Eq("1212", string.rep(12, 2))
+  t.assert.Eq("23", string.sub(12345, 2, 3))
+  t.assert.Eq(55, string.byte(7))
+  t.assert.Eq(3, string.find(123456, 34))
+  t.assert.Eq("1x34", (string.gsub(1234, 2, "x")))
+  t.assert.Eq("a9", (string.gsub("a1", "%d", 9)))
+  t.assert.Eq("2.0", string.format(2.0))
+  t.assert.Eq("x0x0x", string.rep("x", 3, 0))
+  t.assert.Eq("102", table.concat({ 1, 2 }, 0))
+  local x = 2.5
+  t.assert.Eq(3, string.len(x))
+  t.assert.Eq("float", math.type(x))
+  t.assert.Error(function() string.len({}) end, "bad argument #1 to 'len' %(string expected, got table%)")
+end
+
+function stringsTest.testNumericStringsAsNumberArguments()
+  t.assert.Eq("xxx", string.rep("x", "3"))
+  t.assert.Eq("AB", string.char("65", " 66 "))
+  t.assert.Eq("el", string.sub("hello", "2", "3.0"))
+  t.assert.Eq(97, ("ab"):byte("1"))
+  t.assert.Eq("10|  2.2|ff|A", string.format("%d|%5.1f|%x|%c", "10", "2.25", "255", "65"))
+  t.assert.Eq(255, tonumber("ff", "16"))
+  t.assert.Eq(255, tonumber("ff", 16.0))
+  t.assert.Error(function() tonumber("ff", 16.5) end, "number has no integer representation")
+  t.assert.Error(function() string.rep("x", "abc") end, "number expected, got string")
+  local tb = { 1, 2, 3 }
+  table.insert(tb, "2", "x")
+  t.assert.Eq({ 1, "x", 2, 3 }, tb)
 end
 
 return stringsTest

@@ -824,4 +824,12 @@ function filesTests.testDateMatchesTime()
   t.assert.NotNil(tonumber(d) and tonumber(m) and tonumber(a) and tonumber(h) and tonumber(min) and tonumber(sec))
 end
 
+function filesTests.testWriteFloatsLikePrintf()
+  local f = io.tmpfile()
+  f:write(2.0, " ", 1 / 3, " ", 1e100, " ", -0.0, " ", 3)
+  f:seek("set")
+  t.assert.Eq("2 0.33333333333333 1e+100 -0 3", f:read("a"))
+  f:close()
+end
+
 return filesTests

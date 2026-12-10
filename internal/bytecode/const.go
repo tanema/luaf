@@ -103,17 +103,19 @@ const (
 	// SELF Prepare an object method for calling.
 	// A B C	R[A+1] := R[B]; R[A] := R[B][K[C]:shortstring
 	SELF
-	// ADDI Add specifically a positive int number.
-	// A B sC	R[A] := R[B] + sC
+	// ADDI Add specifically a positive int number. k marks the operands as
+	// swapped from sC + R[B], so metamethods receive them in source order.
+	// A B sC k	R[A] := R[B] + sC
 	ADDI
-	// ADDK Add a specific const.
-	// A B C	R[A] := R[B] + K[C]:number
+	// ADDK Add a specific const. k marks the operands as swapped from K[C] + R[B].
+	// A B C k	R[A] := R[B] + K[C]:number
 	ADDK
 	// SUBK subtracts a constant K instead of loading K.
 	// A B C	R[A] := R[B] - K[C]:number
 	SUBK
-	// MULK multiplies a constant K instead of loading K.
-	// A B C	R[A] := R[B] * K[C]:numbe
+	// MULK multiplies a constant K instead of loading K. k marks the operands as
+	// swapped from K[C] * R[B].
+	// A B C k	R[A] := R[B] * K[C]:number
 	MULK
 	// MODK modulus a constant K instead of loading K.
 	// A B C	R[A] := R[B] % K[C]:number
@@ -127,17 +129,21 @@ const (
 	// IDIVK int divides a constant K instead of loading K.
 	// A B C	R[A] := R[B] // K[C]:number
 	IDIVK
-	// BANDK boolean and a constant K instead of loading K.
-	// A B C	R[A] := R[B] & K[C]:integer
+	// BANDK boolean and a constant K instead of loading K. k marks the operands
+	// as swapped from K[C] & R[B].
+	// A B C k	R[A] := R[B] & K[C]:integer
 	BANDK
-	// BORK boolean or a constant K instead of loading K.
-	// A B C	R[A] := R[B] | K[C]:integer
+	// BORK boolean or a constant K instead of loading K. k marks the operands as
+	// swapped from K[C] | R[B].
+	// A B C k	R[A] := R[B] | K[C]:integer
 	BORK
-	// BXORK boolean xor a constant K instead of loading K.
-	// A B C	R[A] := R[B] ~ K[C]:integer
+	// BXORK boolean xor a constant K instead of loading K. k marks the operands
+	// as swapped from K[C] ~ R[B].
+	// A B C k	R[A] := R[B] ~ K[C]:integer
 	BXORK
-	// SHLI shift left a constant K instead of loading K.
-	// A B sC	R[A] := sC << R[B]
+	// SHLI shift left by an immediate. k marks the operands as swapped, then it
+	// shifts the immediate: R[A] := sC << R[B].
+	// A B sC k	R[A] := R[B] << sC
 	SHLI
 	// SHRI shift right a constant K instead of loading K.
 	// A B sC	R[A] := R[B] >> sC

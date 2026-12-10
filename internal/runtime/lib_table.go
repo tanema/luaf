@@ -434,10 +434,11 @@ func stdTableInsert(vm *VM, args []any) ([]any, error) {
 	default:
 		return nil, errors.New("wrong number of arguments to 'insert'")
 	}
-	if !isNumber(args[1]) {
+	posNum := toNumberArg(args[1])
+	if posNum == nil {
 		return nil, argumentErr(2, "table.insert", fmt.Errorf("number expected, got %s", typeName(args[1])))
 	}
-	pos := toInt(args[1])
+	pos := toInt(posNum)
 	if uint64(pos)-1 >= uint64(end) {
 		return nil, argumentErr(2, "table.insert", errors.New("position out of bounds"))
 	}

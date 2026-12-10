@@ -129,6 +129,60 @@ function constructTests.testConstOperandMetamethodOrder()
   t.assert.Eq("table,number", obj .. 1)
 end
 
+function constructTests.testSwappedConstOperands()
+  local function order(a, b) return type(a) .. ":" .. tostring(b) end
+  local obj = setmetatable({}, { __add = order, __mul = order })
+  local one <const> = 1
+  t.assert.Eq("number:" .. tostring(obj), 300 + obj)
+  t.assert.Eq("number:" .. tostring(obj), 2.5 * obj)
+  t.assert.Eq("number:" .. tostring(obj), one + obj)
+  t.assert.Eq("string:" .. tostring(obj), "5" + obj)
+  local x = 3
+  t.assert.Eq(4, 1 + x)
+  t.assert.Eq(303, 300 + x)
+  t.assert.Eq(7.5, 2.5 * x)
+  t.assert.Eq(4, one + x)
+  t.assert.Eq(math.mininteger, 1 + math.maxinteger)
+  t.assert.Eq(3, 1 + "2")
+  t.assert.Eq(6, 2 * "3")
+  t.assert.Eq(-2, 1 - x)
+end
+
+function constructTests.testSignedZeroConstants()
+  local x = 1
+  local z = -0.0
+  t.assert.Eq(-math.huge, 1 / z)
+  t.assert.Eq(math.huge, 1 / (x * 0.0))
+  t.assert.Eq(-math.huge, 1 / (x * -0.0))
+  t.assert.Eq(math.huge, 1 / (x * 0.0))
+  t.assert.Eq("float", math.type(2.0))
+  t.assert.Eq(-3, -3.0)
+end
+
+function constructTests.testSwappedBitwiseConstOperands()
+  local function order(a, b) return math.type(a) or type(a), math.type(b) or type(b) end
+  local obj = setmetatable({}, { __band = order, __bor = order, __bxor = order, __shl = order, __shr = order })
+  t.assert.Eq("integer", 3 & obj)
+  t.assert.Eq("integer", 3 | obj)
+  t.assert.Eq("integer", 3 ~ obj)
+  t.assert.Eq("integer", 1 << obj)
+  t.assert.Eq("integer", 1 >> obj)
+  t.assert.Eq("table", obj & 3)
+  t.assert.Eq("table", obj << 1)
+  local x, f = 5, 2.0
+  t.assert.Eq(1, 3 & x)
+  t.assert.Eq(7, 3 | x)
+  t.assert.Eq(6, 3 ~ x)
+  t.assert.Eq(32, 1 << x)
+  t.assert.Eq(-32, -1 << x)
+  t.assert.Eq(0, 1 >> x)
+  t.assert.Eq(4, 1 << f)
+  t.assert.Eq(2, 3 & f)
+  t.assert.Eq(0, 1 << (x + 59))
+  t.assert.Eq(0, 1 << (x * 13))
+  t.assert.Error(function() return 1 << 1.5 + x end, "number has no integer representation")
+end
+
 function constructTests.testCompareMetamethodOrder()
   local seen
   local obj = setmetatable({}, {

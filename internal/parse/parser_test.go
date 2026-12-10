@@ -3,6 +3,7 @@ package parse
 import (
 	"bytes"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,18 +84,107 @@ func TestParser(t *testing.T) {
 			stackpointer: 3,
 		},
 		{
-			description:  "assignment attributes",
-			input:        `local a <const> = 42`,
-			locals:       []*Local{{name: "a", attrConst: true, typeDefn: types.Number, startPC: 1, endPC: -1}},
-			bytecodes:    []uint32{bytecode.IAsBx(bytecode.LOADI, 0, 42)},
-			stackpointer: 1,
+			description: "assignment attributes",
+			input:       `local a <const> = 42`,
 		},
 		{
-			description:  "const assignment",
-			input:        `const a = 42`,
-			locals:       []*Local{{name: "a", attrConst: true, typeDefn: types.Number, startPC: 1, endPC: -1}},
-			bytecodes:    []uint32{bytecode.IAsBx(bytecode.LOADI, 0, 42)},
+			description: "const assignment",
+			input:       `const a = 42`,
+		},
+		{
+			description: "folded const as an index key",
+			input: `local k <const> = "key"
+local t = {}
+t.x = t[k]`,
+			locals:    []*Local{{name: "t", typeDefn: types.NewTable(), startPC: 1, endPC: -1}},
+			constants: []any{"key", "x"},
+			bytecodes: []uint32{
+				bytecode.IvABC(bytecode.NEWTABLE, 0, 0, 0, false),
+				bytecode.IABC(bytecode.GETTABLE, 1, 0, 0, true),
+				bytecode.IABx(bytecode.LOADK, 2, 1),
+				bytecode.IABC(bytecode.SETTABLE, 0, 2, 1, false),
+			},
+			stackpointer: 3,
+		},
+		{
+			description: "folded const in a local list",
+			input:       `local a <const>, b, c <const> = 1, 2, {}`,
+			locals: []*Local{
+				{name: "b", typeDefn: types.Number, startPC: 1, endPC: -1},
+				{name: "c", attrConst: true, typeDefn: types.NewTable(), register: 1, startPC: 2, endPC: -1},
+			},
+			bytecodes: []uint32{
+				bytecode.IAsBx(bytecode.LOADI, 0, 2),
+				bytecode.IvABC(bytecode.NEWTABLE, 1, 0, 0, false),
+			},
+			stackpointer: 2,
+		},
+		{
+			description: "numeric left operands of + and * are swapped",
+			input: `local a = ...
+local b, c = 1 + a, 2.5 * a`,
+			locals: []*Local{
+				{name: "a", typeDefn: types.Any, startPC: 1, endPC: -1},
+				{name: "b", typeDefn: types.Number, register: 1, startPC: 3, endPC: -1},
+				{name: "c", typeDefn: types.Number, register: 2, startPC: 5, endPC: -1},
+			},
+			constants: []any{2.5},
+			bytecodes: []uint32{
+				bytecode.IABC(bytecode.VARARG, 0, 2, 0, false),
+				bytecode.IAB(bytecode.MOVE, 1, 0),
+				bytecode.IABsC(bytecode.ADDI, 1, 1, 1, true),
+				bytecode.IAB(bytecode.MOVE, 2, 0),
+				bytecode.IABC(bytecode.MULK, 2, 2, 0, true),
+			},
+			stackpointer: 3,
+		},
+		{
+			description: "integer left operands of bitwise operators and << are swapped",
+			input: `local a = ...
+local b, c = 3 & a, 1 << a`,
+			locals: []*Local{
+				{name: "a", typeDefn: types.Any, startPC: 1, endPC: -1},
+				{name: "b", typeDefn: types.Number, register: 1, startPC: 3, endPC: -1},
+				{name: "c", typeDefn: types.Number, register: 2, startPC: 5, endPC: -1},
+			},
+			constants: []any{int64(3)},
+			bytecodes: []uint32{
+				bytecode.IABC(bytecode.VARARG, 0, 2, 0, false),
+				bytecode.IAB(bytecode.MOVE, 1, 0),
+				bytecode.IABC(bytecode.BANDK, 1, 1, 0, true),
+				bytecode.IAB(bytecode.MOVE, 2, 0),
+				bytecode.IABsC(bytecode.SHLI, 2, 2, 1, true),
+			},
+			stackpointer: 3,
+		},
+		{
+			description: "integral floats load without a constant",
+			input:       `local a, b, c = 2.0, -0.0, 2.5`,
+			locals: []*Local{
+				{name: "a", typeDefn: types.Number, startPC: 1, endPC: -1},
+				{name: "b", typeDefn: types.Number, register: 1, startPC: 2, endPC: -1},
+				{name: "c", typeDefn: types.Number, register: 2, startPC: 3, endPC: -1},
+			},
+			constants: []any{math.Copysign(0, -1), 2.5},
+			bytecodes: []uint32{
+				bytecode.IAsBx(bytecode.LOADF, 0, 2),
+				bytecode.IABx(bytecode.LOADK, 1, 0),
+				bytecode.IABx(bytecode.LOADK, 2, 1),
+			},
+			stackpointer: 3,
+		},
+		{
+			description: "folded const in a closure is not an upvalue",
+			input: `local k <const> = 5
+local function f() return k end`,
+			locals:       []*Local{{name: "f", typeDefn: &types.Function{}, startPC: 0, endPC: -1}},
+			bytecodes:    []uint32{bytecode.IABx(bytecode.CLOSURE, 0, 0)},
 			stackpointer: 1,
+			afterAssert: func(t *testing.T, _ *Parser, fn *FnProto) {
+				t.Helper()
+				assert.Empty(t, fn.FnTable[0].UpIndexes)
+				assert.Equal(t, bytecode.IAsBx(bytecode.LOADI, 0, 5), fn.FnTable[0].ByteCodes[0])
+			},
 		},
 		{
 			description: "local multiple assignment",

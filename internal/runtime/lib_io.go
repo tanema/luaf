@@ -236,7 +236,11 @@ func writeValues(file *File, values []any, method string, firstArg int) ([]any, 
 		if !isString(val) && !isNumber(val) {
 			return nil, argumentErr(firstArg+i, method, fmt.Errorf("string expected, got %s", typeName(val)))
 		}
-		sb.WriteString(ToString(val))
+		if fval, isFloat := val.(float64); isFloat {
+			sb.WriteString(parse.FormatFloatG(fval))
+		} else {
+			sb.WriteString(ToString(val))
+		}
 	}
 	if err := file.Write(sb.String()); err != nil {
 		return fileResult(err), nil

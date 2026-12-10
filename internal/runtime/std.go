@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -33,7 +32,6 @@ func createDefaultEnv(withLibs bool) *Table {
 			"_VERSION":       conf.LUAVERSION,
 			"collectgarbage": Fn("collectgarbage", stdCollectgarbage),
 			"error":          Fn("error", stdError),
-			"getmetatable":   Fn("getmetatable", stdGetMetatable),
 			"load":           Fn("load", stdLoad),
 			"loadfile":       Fn("loadfile", stdLoadFile),
 			"next":           Fn("next", stdNext),
@@ -42,7 +40,6 @@ func createDefaultEnv(withLibs bool) *Table {
 			"rawlen":         Fn("rawlen", stdRawLen),
 			"rawset":         Fn("rawset", stdRawSet),
 			"require":        Fn("require", stdRequire),
-			"setmetatable":   Fn("setmetatable", stdSetMetatable),
 			"tonumber":       Fn("tonumber", stdToNumber),
 			"tostring":       Fn("tostring", stdToString),
 			"type":           Fn("type", stdType),
@@ -135,16 +132,15 @@ func stdToNumber(_ *VM, args []any) ([]any, error) {
 	}
 	base := 10
 	if len(args) > 1 {
-		switch baseVal := args[1].(type) {
-		case int64, float64:
-			parsedBase, err := strconv.Atoi(ToString(args[1]))
-			if err != nil {
-				return []any{nil}, argumentErr(2, "tonumber", errors.New("number has no integer representation"))
-			}
-			base = parsedBase
-		default:
-			return []any{nil}, argumentErr(2, "tonumber", fmt.Errorf("number expected, got %v", typeName(baseVal)))
+		baseNum := toNumberArg(args[1])
+		if baseNum == nil {
+			return []any{nil}, argumentErr(2, "tonumber", fmt.Errorf("number expected, got %v", typeName(args[1])))
 		}
+		parsedBase, isInt := toIntExact(baseNum)
+		if !isInt {
+			return []any{nil}, argumentErr(2, "tonumber", errors.New("number has no integer representation"))
+		}
+		base = int(parsedBase)
 	}
 	return []any{toNumber(args[0], base)}, nil
 }
@@ -175,35 +171,6 @@ func stdNext(_ *VM, args []any) ([]any, error) {
 		return []any{nil}, nil
 	}
 	return []any{nextKey, val}, nil
-}
-
-func stdSetMetatable(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "setmetatable", "table", "~table"); err != nil {
-		return []any{nil}, err
-	}
-	if method := findMetavalue(parse.MetaMeta, args[0]); method != nil {
-		return []any{nil}, errors.New("cannot set a metatable on a table with the __metatable metamethod defined")
-	}
-	table := args[0].(*Table)
-	table.metatable = nil
-	if len(args) > 1 {
-		table.metatable, _ = args[1].(*Table) // nil removes the metatable
-	}
-	return []any{table}, nil
-}
-
-func stdGetMetatable(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "getmetatable", "value"); err != nil {
-		return []any{nil}, err
-	}
-	if method := findMetavalue(parse.MetaMeta, args[0]); method != nil {
-		return []any{method}, nil
-	}
-	metatable := getMetatable(args[0])
-	if metatable == nil {
-		return []any{nil}, nil
-	}
-	return []any{metatable}, nil
 }
 
 func stdError(vm *VM, args []any) ([]any, error) {
@@ -428,6 +395,10 @@ func assertArguments(args []any, methodName string, assertions ...string) error 
 			continue
 		} else if types == "value" {
 			continue
+		} else if isNumber(args[i]) && types == "string" {
+			args[i] = ToString(args[i]) // numbers are accepted as strings, like luaL_checklstring
+		} else if num := coerceNumberArg(args[i], types); num != nil {
+			args[i] = num // numeric strings are accepted as numbers, like luaL_checknumber
 		} else if !typeListContains(types, typeName(args[i])) {
 			return argumentErr(
 				i+1,
@@ -437,6 +408,15 @@ func assertArguments(args []any, methodName string, assertions ...string) error 
 		}
 	}
 	return nil
+}
+
+// coerceNumberArg converts a string argument to a number when the parameter is
+// only a number, it returns nil when no conversion applies.
+func coerceNumberArg(arg any, types string) any {
+	if !isString(arg) || types != "number" {
+		return nil
+	}
+	return toNumberArg(arg)
 }
 
 // typeListContains checks a "|" separated list of type names without allocating,

@@ -160,6 +160,17 @@ var (
 	decNumberPattern = regexp.MustCompile(`(?i)^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)(e[+-]?[0-9]+)?$`)
 )
 
+// toNumberArg converts a number argument, or a string holding a number, to a
+// number like luaL_checknumber. It returns nil for any other value.
+func toNumberArg(val any) any {
+	if isString(val) {
+		return toNumber(val, 10)
+	} else if isNumber(val) {
+		return val
+	}
+	return nil
+}
+
 func toNumber(in any, base int) any {
 	switch tin := in.(type) {
 	case int64, float64:
@@ -239,29 +250,11 @@ func ToString(val any) string {
 	case int64:
 		return strconv.FormatInt(tin, 10)
 	case float64:
-		if str, isNonFinite := nonFiniteString(tin); isNonFinite {
-			return str
-		}
-		return fmt.Sprintf("%v", tin)
+		return parse.FormatFloat(tin)
 	case fmt.Stringer:
 		return tin.String()
 	default:
 		return fmt.Sprintf("Unknown value type: %v", val)
-	}
-}
-
-func nonFiniteString(val float64) (string, bool) {
-	switch {
-	case math.IsInf(val, 1):
-		return "inf", true
-	case math.IsInf(val, -1):
-		return "-inf", true
-	case math.IsNaN(val) && math.Signbit(val):
-		return "-nan", true
-	case math.IsNaN(val):
-		return "nan", true
-	default:
-		return "", false
 	}
 }
 

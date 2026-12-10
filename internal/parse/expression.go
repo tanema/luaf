@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/tanema/luaf/internal/bytecode"
 	"github.com/tanema/luaf/internal/types"
@@ -163,8 +164,10 @@ func (ex *exInteger) discharge(p *Parser, fn *FnProto, dst uint8) error {
 func (ex *exInteger) inferType() types.Definition { return types.Int }
 
 func (ex *exFloat) discharge(p *Parser, fn *FnProto, dst uint8) error {
-	if ex.val == math.Trunc(ex.val) && (ex.val > math.MinInt16 && ex.val < math.MaxInt16-1) {
+	isNegZero := ex.val == 0 && math.Signbit(ex.val)
+	if ex.val == math.Trunc(ex.val) && ex.val > math.MinInt16 && ex.val < math.MaxInt16-1 && !isNegZero {
 		fn.code(bytecode.IAsBx(bytecode.LOADF, dst, int16(ex.val)), ex.LineInfo)
+		return nil
 	}
 	kaddr, err := fn.addConst(p, ex.val)
 	fn.code(bytecode.IABx(bytecode.LOADK, dst, kaddr), ex.LineInfo)
@@ -460,19 +463,20 @@ func (ex *exIndex) inferType() types.Definition { return ex.typeDefn }
 func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 	switch ex.operand {
 	case tokenShiftLeft, tokenShiftRight:
-		if exIsNum(ex.exprs[1]) {
-			other, num := ex.exprs[0], ex.exprs[1]
-			if nval, ok := num.(*exInteger); ok && nval.val >= math.MinInt8 && nval.val <= math.MaxInt8 {
-				if err := other.discharge(p, fn, dst); err != nil {
-					return err
-				}
-				if ex.operand == tokenShiftLeft {
-					fn.code(bytecode.IABsC(bytecode.SHLI, dst, dst, int8(nval.val), false), ex.LineInfo)
-				} else {
-					fn.code(bytecode.IABsC(bytecode.SHRI, dst, dst, int8(nval.val), false), ex.LineInfo)
-				}
-				return nil
+		other, num, swapped := ex.exprs[0], ex.exprs[1], false
+		if ex.operand == tokenShiftLeft && exIsImmInt(other) && !exIsNum(num) {
+			other, num, swapped = num, other, true
+		}
+		if exIsImmInt(num) {
+			if err := other.discharge(p, fn, dst); err != nil {
+				return err
 			}
+			op := bytecode.SHRI
+			if ex.operand == tokenShiftLeft {
+				op = bytecode.SHLI
+			}
+			fn.code(bytecode.IABsC(op, dst, dst, int8(num.(*exInteger).val), swapped), ex.LineInfo)
+			return nil
 		}
 
 		if err := ex.dischargeBoth(p, fn, dst); err != nil {
@@ -486,14 +490,17 @@ func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 		fn.code(bytecode.IABC(tokenToBytecodeOp[ex.operand], dst, dst, dst+1, false), ex.LineInfo)
 	case tokenAdd, tokenMultiply, tokenDivide, tokenMinus, tokenFloorDivide, tokenModulo,
 		tokenExponent, tokenBitwiseAnd, tokenBitwiseOrUnion, tokenBitwiseNotOrXOr:
-		if exIsNum(ex.exprs[1]) {
-			other, num := ex.exprs[0], ex.exprs[1]
+		other, num, swapped := ex.exprs[0], ex.exprs[1], false
+		if exIsCommutativeConst(ex.operand, other) && !exIsNum(num) {
+			other, num, swapped = num, other, true
+		}
+		if exIsNum(num) {
 			if ex.operand == tokenAdd {
 				if nval, ok := num.(*exInteger); ok && nval.val >= math.MinInt8 && nval.val <= math.MaxInt8 {
 					if err := other.discharge(p, fn, dst); err != nil {
 						return err
 					}
-					fn.code(bytecode.IABsC(bytecode.ADDI, dst, dst, int8(nval.val), false), ex.LineInfo)
+					fn.code(bytecode.IABsC(bytecode.ADDI, dst, dst, int8(nval.val), swapped), ex.LineInfo)
 					return nil
 				}
 			}
@@ -508,7 +515,7 @@ func (ex *exInfixOp) discharge(p *Parser, fn *FnProto, dst uint8) error {
 					return err
 				}
 
-				fn.code(bytecode.IABC(tokenToConstBytecodeOp[ex.operand], dst, dst, uint8(kaddr), true), ex.LineInfo)
+				fn.code(bytecode.IABC(tokenToConstBytecodeOp[ex.operand], dst, dst, uint8(kaddr), swapped), ex.LineInfo)
 				return nil
 			}
 		}
@@ -624,6 +631,20 @@ func (ex *exInfixOp) codeCompare(p *Parser, fn *FnProto, dst uint8, expected boo
 	}
 	fn.code(bytecode.IABC(op, a, lsrc, rsrc, false), ex.LineInfo)
 	return nil
+}
+
+// exIsCommutativeConst reports if a constant left operand of op can be swapped
+// to the right, like Lua: numbers for + and *, integers for bitwise operators.
+func exIsCommutativeConst(op tokenType, ex expression) bool {
+	switch op {
+	case tokenAdd, tokenMultiply:
+		return exIsNum(ex)
+	case tokenBitwiseAnd, tokenBitwiseOrUnion, tokenBitwiseNotOrXOr:
+		_, isInt := ex.(*exInteger)
+		return isInt
+	default:
+		return false
+	}
 }
 
 func exIsImmInt(ex expression) bool {
@@ -1002,11 +1023,46 @@ func exToString(ex expression) string {
 	case *exString:
 		return expr.val
 	case *exFloat:
-		return fmt.Sprintf("%v", expr.val)
+		return FormatFloat(expr.val)
 	case *exInteger:
 		return strconv.FormatInt(expr.val, 10)
 	default:
 		panic("cannot convert to string")
+	}
+}
+
+// FormatFloat formats a float like Lua's tostring: with 14 significant digits
+// and a trailing .0 when it would otherwise read as an integer.
+func FormatFloat(val float64) string {
+	str := FormatFloatG(val)
+	if strings.Trim(str, "-0123456789") == "" {
+		str += ".0"
+	}
+	return str
+}
+
+// FormatFloatG formats a float like C's %.14g, which is how Lua writes numbers
+// to files.
+func FormatFloatG(val float64) string {
+	if str, isNonFinite := NonFiniteString(val); isNonFinite {
+		return str
+	}
+	return strconv.FormatFloat(val, 'g', 14, 64)
+}
+
+// NonFiniteString returns the C formatting of infinities and NaN.
+func NonFiniteString(val float64) (string, bool) {
+	switch {
+	case math.IsInf(val, 1):
+		return "inf", true
+	case math.IsInf(val, -1):
+		return "-inf", true
+	case math.IsNaN(val) && math.Signbit(val):
+		return "-nan", true
+	case math.IsNaN(val):
+		return "nan", true
+	default:
+		return "", false
 	}
 }
 
@@ -1079,6 +1135,26 @@ func exIsTruthyConst(expr expression) bool {
 	default:
 		return true
 	}
+}
+
+// foldConst copies a value that a local constant can be folded into to linfo,
+// it returns nil for any other expression.
+func foldConst(expr expression, linfo LineInfo) expression {
+	switch ex := expr.(type) {
+	case *exString:
+		return &exString{val: ex.val, LineInfo: linfo}
+	case *exFloat:
+		return &exFloat{val: ex.val, LineInfo: linfo}
+	case *exInteger:
+		return &exInteger{val: ex.val, LineInfo: linfo}
+	case *exBool:
+		return &exBool{val: ex.val, LineInfo: linfo}
+	case *exNil:
+		if ex.num == 0 {
+			return &exNil{LineInfo: linfo}
+		}
+	}
+	return nil
 }
 
 func exIsConst(expr expression) (any, bool) {

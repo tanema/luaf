@@ -489,7 +489,7 @@ func TestVM_Eval(t *testing.T) {
 				bytecode.IABC(bytecode.CONCAT, 0, 0, 2, false),
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 			},
-			result: []any{"100200Don't touch me"},
+			result: []any{"100200.0Don't touch me"},
 		},
 		{
 			desc: "EQ is false expecting false should not increment pc",

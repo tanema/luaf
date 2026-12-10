@@ -161,7 +161,19 @@ function repl:run(prompt, exitword)
   end
 end
 
-function debug.debug() repl:run("lua_debug>", "cont") end
+-- Standard Library Implementations in Lua rather than host lang.
+-- These are methods that are often just aliases or reduced functionality of other APIs.
+debug.debug = function() repl:run("lua_debug>", "cont") end
+---@TODO these are just the same, but the std functions need more restrictions.
+setmetatable = debug.setmetatable
+getmetatable = debug.getmetatable
+string.len = function(str)
+  assert(
+    type(str) == "string" or type(str) == "number",
+    string.format("bad argument #1 to 'len' (string expected, got %s)", type(str))
+  )
+  return rawlen(tostring(str))
+end
 
 __LUAF__BuiltinSupport__ = {
   test = builtinTestingRun,

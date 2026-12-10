@@ -32,6 +32,7 @@ type (
 		config        conf.Config
 		syntaxLevel   int
 		references    []Reference
+		constRefs     map[expression]string // folded constants by the name they were referenced with
 		inTernaryTrue bool
 	}
 )
@@ -786,6 +787,9 @@ func (p *Parser) assignTo(fn *FnProto, tk *token, dst expression, from uint8, va
 		}
 		return p.newIndex(fn, tk, ex, from)
 	default:
+		if name, isConst := p.constRefs[dst]; isConst {
+			return p.parseErr(tk, fmt.Errorf("attempt to assign to const variable '%v'", name))
+		}
 		panic(fmt.Sprintf("unknown expression to assign to %T", dst))
 	}
 }
@@ -1810,8 +1814,11 @@ func (p *Parser) localassign(fn *FnProto, decl *token, isConst bool) error {
 		return err
 	}
 	for i, lcl := range names {
-		if i < len(exprs) {
-			if _, err := p.dischargeTo(fn, decl, exprs[i], lcl0+uint8(i)); err != nil {
+		if i < len(exprs) && lcl.attrConst && !lcl.attrClose && foldConst(exprs[i], LineInfo{}) != nil {
+			fn.declareConst(lcl.name, exprs[i])
+			continue
+		} else if i < len(exprs) {
+			if _, err := p.dischargeTo(fn, decl, exprs[i], uint8(len(fn.Locals))); err != nil {
 				return err
 			}
 			// generalize numbers
@@ -1824,7 +1831,7 @@ func (p *Parser) localassign(fn *FnProto, decl *token, isConst bool) error {
 		if err := fn.addLocal(p, lcl); err != nil {
 			return err
 		} else if lcl.attrClose {
-			p.code(fn, bytecode.IAB(bytecode.TBC, lcl0+uint8(i), 0))
+			p.code(fn, bytecode.IAB(bytecode.TBC, lcl.register, 0))
 		}
 	}
 	return p.dischargeDiscard(fn, decl, excess)
@@ -2249,7 +2256,7 @@ func (p *Parser) simpleexp(fn *FnProto) (expression, error) {
 			fnproto:  newFn,
 			LineInfo: tk.LineInfo,
 		}, err
-	case tokenBitwiseOrUnion, tokenOr: // |ident| -> or || ->
+	case tokenBitwiseOrUnion, tokenOr, tokenStabby: // |ident| -> or || ->
 		return p.shortFuncStat(fn)
 	case tokenIdentifier: // ident ->
 		ident := p.mustnext(tokenIdentifier)
@@ -2507,10 +2514,12 @@ func (p *Parser) name(fn *FnProto, name *token) (expression, error) {
 		return nil, err
 	} else if variable != nil {
 		return variable, nil
+	} else if decl != nil && decl.value != nil {
+		return p.constRef(decl, name.LineInfo), nil
 	} else if decl == nil && dflt.decided {
 		decl = dflt.decl
 	} else if decl == nil && p.config.Globals {
-		decl = &globalDecl{}
+		decl = &varDecl{}
 	}
 	if decl == nil {
 		return nil, p.parseErr(name, fmt.Errorf("variable '%v' not declared", name.StringVal))
@@ -2532,10 +2541,21 @@ func (p *Parser) name(fn *FnProto, name *token) (expression, error) {
 	}, nil
 }
 
+// constRef copies the folded value of a local constant for a reference to it,
+// remembering the name so that assigning to it can be reported.
+func (p *Parser) constRef(decl *varDecl, linfo LineInfo) expression {
+	ref := foldConst(decl.value, linfo)
+	if p.constRefs == nil {
+		p.constRefs = map[expression]string{}
+	}
+	p.constRefs[ref] = decl.name
+	return ref
+}
+
 // resolveVar will recursively look up the stack to find where the variable
 // resides in the stack and then build the chain of upvars to have a referece
 // to it. If a global declaration is found first, it is returned instead.
-func (p *Parser) resolveVar(fn *FnProto, name *token, dflt *globalDefault) (*exVariable, *globalDecl, error) {
+func (p *Parser) resolveVar(fn *FnProto, name *token, dflt *globalDefault) (*exVariable, *varDecl, error) {
 	if fn == nil {
 		return nil, nil, nil
 	}
@@ -2543,7 +2563,8 @@ func (p *Parser) resolveVar(fn *FnProto, name *token, dflt *globalDefault) (*exV
 	if !isLocal {
 		idx = -1
 	}
-	if decl := fn.searchGlobal(name.StringVal, idx, dflt); decl != nil {
+
+	if decl := fn.searchDecl(name.StringVal, idx, dflt); decl != nil {
 		return nil, decl, nil
 	} else if isLocal {
 		lcl := fn.Locals[idx]
@@ -2571,12 +2592,14 @@ func (p *Parser) resolveVar(fn *FnProto, name *token, dflt *globalDefault) (*exV
 			LineInfo:  name.LineInfo,
 		}, nil, nil
 	}
+
 	value, decl, err := p.resolveVar(fn.prev, name, dflt)
 	if err != nil || value == nil {
 		return nil, decl, err
 	} else if value.local {
 		value.lvar.upvalRef = true
 	}
+
 	err = fn.addUpindex(
 		p, name.StringVal, value.address, value.local, value.typeDefn, value.attrConst, value.attrClose, value.lvar,
 	)

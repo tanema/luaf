@@ -569,11 +569,17 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			bVal := vm.get(f, bReg, false)
 			cVal := bytecode.GetsC(instruction)
 			mmethod := bytecodeToMetaMethod[op]
-			if ival, isInt := bVal.(int64); isInt {
+			if ival, isInt := bVal.(int64); isInt && bytecode.GetK(instruction) {
+				err = vm.setStack(f.framePointer+bytecode.GetA(instruction), intArith(mmethod, cVal, ival))
+			} else if isInt {
 				err = vm.setStack(f.framePointer+bytecode.GetA(instruction), intArith(mmethod, ival, cVal))
 			} else {
 				var val any
-				if val, err = arith(vm, mmethod, bVal, cVal); err != nil {
+				lval, rval := bVal, any(cVal)
+				if bytecode.GetK(instruction) {
+					lval, rval = rval, lval
+				}
+				if val, err = arith(vm, mmethod, lval, rval); err != nil {
 					err = vm.annotate(f, bReg, err)
 					goto VM_ERROR
 				}
@@ -584,6 +590,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			bReg := bytecode.GetB(instruction)
 			bVal := vm.get(f, bReg, false)
 			cVal := f.fn.GetConst(bytecode.GetC(instruction))
+			if bytecode.GetK(instruction) {
+				bVal, cVal = cVal, bVal
+			}
 			var val any
 			if val, err = arith(vm, bytecodeToMetaMethod[op], bVal, cVal); err != nil {
 				err = vm.annotate(f, bReg, err)

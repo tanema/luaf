@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,14 +56,16 @@ type (
 		locals uint8 // len(fn.Locals) when the label was defined
 	}
 	blockScope struct {
-		labels  map[string]labelEntry
-		locals  uint8 // len(fn.Locals) when the block was entered
-		globals int   // len(fn.globals) when the block was entered
-		isLoop  bool
+		labels map[string]labelEntry
+		locals uint8 // len(fn.Locals) when the block was entered
+		decls  int   // len(fn.decls) when the block was entered
+		isLoop bool
 	}
-	// globalDecl is a global declaration, it has no register and only changes how
-	// names resolve. An empty name is a collective declaration: global *.
-	globalDecl struct {
+	// varDecl is a declaration without a register that only changes how names
+	// resolve. It is either a global declaration, where an empty name is the
+	// collective declaration global *, or a local constant folded at compile time.
+	varDecl struct {
+		value     expression // the folded value of a local constant, nil for globals
 		name      string
 		locals    uint8 // len(fn.Locals) when declared, later locals shadow it
 		attrConst bool
@@ -71,7 +74,7 @@ type (
 	// innermost global declaration decides it: a collective declaration makes
 	// it global, a named declaration makes it an error.
 	globalDefault struct {
-		decl    *globalDecl
+		decl    *varDecl
 		decided bool
 	}
 	gotoEntry struct {
@@ -107,7 +110,7 @@ type (
 		Locals         []*Local // name mapped to stack index of where the local was loaded
 		AllLocals      []*Local // every local ever declared, including ones whose scope has closed
 		blocks         []blockScope
-		globals        []globalDecl
+		decls          []varDecl
 		Constants      []any      // constant values to be loaded into the stack
 		UpIndexes      []Upindex  // name mapped to upindex
 		ByteCodes      []uint32   // bytecode for this function
@@ -252,7 +255,7 @@ func (fn *FnProto) addLocal(p *Parser, lcl *Local) error {
 }
 
 func (fn *FnProto) addConst(p *Parser, val any) (uint16, error) {
-	if idx := slices.Index(fn.Constants, val); idx >= 0 {
+	if idx := slices.IndexFunc(fn.Constants, func(k any) bool { return sameConst(k, val) }); idx >= 0 {
 		return uint16(idx), nil
 	}
 	if len(fn.Constants) == p.config.MaxConst {
@@ -260,6 +263,17 @@ func (fn *FnProto) addConst(p *Parser, val any) (uint16, error) {
 	}
 	fn.Constants = append(fn.Constants, val)
 	return uint16(len(fn.Constants) - 1), nil
+}
+
+// sameConst compares floats by their bits so that 0.0 and -0.0 stay separate
+// constants.
+func sameConst(a, b any) bool {
+	af, aIsFloat := a.(float64)
+	bf, bIsFloat := b.(float64)
+	if aIsFloat && bIsFloat {
+		return math.Float64bits(af) == math.Float64bits(bf)
+	}
+	return a == b
 }
 
 func (fn *FnProto) addType(name string, defn types.Definition, local bool) error {
@@ -324,28 +338,32 @@ func (fn *FnProto) addUpindex(
 
 func (fn *FnProto) enterBlock(isLoop bool) {
 	fn.blocks = append(fn.blocks, blockScope{
-		labels:  map[string]labelEntry{},
-		locals:  uint8(len(fn.Locals)),
-		globals: len(fn.globals),
-		isLoop:  isLoop,
+		labels: map[string]labelEntry{},
+		locals: uint8(len(fn.Locals)),
+		decls:  len(fn.decls),
+		isLoop: isLoop,
 	})
 }
 
 func (fn *FnProto) declareGlobal(name string, attrConst bool) {
-	fn.globals = append(fn.globals, globalDecl{name: name, locals: uint8(len(fn.Locals)), attrConst: attrConst})
+	fn.decls = append(fn.decls, varDecl{name: name, locals: uint8(len(fn.Locals)), attrConst: attrConst})
 }
 
-// searchGlobal looks for a global declaration of name that is not shadowed by
-// the local at index lcl (-1 when there is none), and records the innermost
+func (fn *FnProto) declareConst(name string, value expression) {
+	fn.decls = append(fn.decls, varDecl{name: name, locals: uint8(len(fn.Locals)), attrConst: true, value: value})
+}
+
+// searchDecl looks for a declaration of name that is not shadowed by the local
+// at index lcl (-1 when there is none), and records the innermost global
 // declaration that decides how undeclared names resolve in dflt.
-func (fn *FnProto) searchGlobal(name string, lcl int, dflt *globalDefault) *globalDecl {
-	for i := len(fn.globals) - 1; i >= 0; i-- {
-		decl := &fn.globals[i]
+func (fn *FnProto) searchDecl(name string, lcl int, dflt *globalDefault) *varDecl {
+	for i := len(fn.decls) - 1; i >= 0; i-- {
+		decl := &fn.decls[i]
 		if lcl >= int(decl.locals) {
 			return nil
 		} else if decl.name == name {
 			return decl
-		} else if !dflt.decided {
+		} else if decl.value == nil && !dflt.decided {
 			dflt.decided = true
 			if decl.name == "" {
 				dflt.decl = decl
@@ -371,7 +389,7 @@ func (fn *FnProto) leaveblock(p *Parser) {
 
 	fn.Locals = fn.Locals[:from:from]
 	fn.stackPointer = from
-	fn.globals = fn.globals[:fn.block().globals]
+	fn.decls = fn.decls[:fn.block().decls]
 	level := len(fn.blocks) - 1
 	fn.blocks = fn.blocks[:level]
 	for name, gotos := range fn.gotos {
@@ -522,7 +540,7 @@ func (fn *FnProto) Dump(_ bool) ([]byte, error) {
 	buf := []byte{}
 	return buf, anyerr([]error{
 		dumpHeader(&buf, end),
-		dumpFn(&buf, end, fn),
+		dumpFn(&buf, end, fn, map[string]int64{}),
 	})
 }
 
@@ -543,7 +561,7 @@ func UndumpFnProto(buf io.Reader) (*FnProto, error) {
 	fn := &FnProto{}
 	return fn, anyerr([]error{
 		undumpHeader(buf, end),
-		undumpFn(buf, end, fn),
+		undumpFn(buf, end, fn, &[]string{}),
 	})
 }
 
@@ -576,25 +594,28 @@ func undumpHeader(buf io.Reader, end binary.ByteOrder) error {
 	return nil
 }
 
-func dumpFn(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
+// dumpFn writes a function and its nested functions. strs holds the index of
+// every string constant written so far so that a repeated string is written as
+// a reference to the first one instead of again.
+func dumpFn(buf *[]byte, end binary.ByteOrder, fn *FnProto, strs map[string]int64) error {
 	return anyerr([]error{
 		dump(buf, end, fn.Line),
 		dump(buf, end, fn.Arity),
 		dumpByteCodes(buf, end, fn),
-		dumpConstants(buf, end, fn),
+		dumpConstants(buf, end, fn, strs),
 		dumpUpvals(buf, end, fn),
-		dumpFnTable(buf, end, fn),
+		dumpFnTable(buf, end, fn, strs),
 	})
 }
 
-func undumpFn(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
+func undumpFn(buf io.Reader, end binary.ByteOrder, fn *FnProto, strs *[]string) error {
 	return anyerr([]error{
 		undump(buf, end, &fn.Line),
 		undump(buf, end, &fn.Arity),
 		undumpByteCodes(buf, end, fn),
-		undumpConstants(buf, end, fn),
+		undumpConstants(buf, end, fn, strs),
 		undumpUpvals(buf, end, fn),
-		undumpFnTable(buf, end, fn),
+		undumpFnTable(buf, end, fn, strs),
 	})
 }
 
@@ -626,13 +647,20 @@ func undumpByteCodes(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
 	return nil
 }
 
-func dumpConstants(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
+func dumpConstants(buf *[]byte, end binary.ByteOrder, fn *FnProto, strs map[string]int64) error {
 	if err := dump(buf, end, int64(len(fn.Constants))); err != nil {
 		return fmt.Errorf("dumpConstants: %w", err)
 	}
 	for _, konst := range fn.Constants {
-		switch konst.(type) {
+		switch tkonst := konst.(type) {
 		case string:
+			if idx, saved := strs[tkonst]; saved {
+				if err := anyerr([]error{dump(buf, end, 'r'), dump(buf, end, idx)}); err != nil {
+					return err
+				}
+				continue
+			}
+			strs[tkonst] = int64(len(strs))
 			if err := dump(buf, end, 's'); err != nil {
 				return err
 			}
@@ -652,7 +680,7 @@ func dumpConstants(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
 	return nil
 }
 
-func undumpConstants(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
+func undumpConstants(buf io.Reader, end binary.ByteOrder, fn *FnProto, strs *[]string) error {
 	size, err := undumpSize(buf, end)
 	if err != nil {
 		return fmt.Errorf("undumpConstants: %w", err)
@@ -669,7 +697,16 @@ func undumpConstants(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
 			if err := undump(buf, end, &val); err != nil {
 				return err
 			}
+			*strs = append(*strs, val)
 			fn.Constants[i] = val
+		case 'r':
+			var idx int64
+			if err := undump(buf, end, &idx); err != nil {
+				return err
+			} else if idx < 0 || idx >= int64(len(*strs)) {
+				return errors.New("malformed binary chunk")
+			}
+			fn.Constants[i] = (*strs)[idx]
 		case 'f':
 			var val float64
 			if err := undump(buf, end, &val); err != nil {
@@ -723,19 +760,19 @@ func undumpUpvals(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
 	return nil
 }
 
-func dumpFnTable(buf *[]byte, end binary.ByteOrder, fn *FnProto) error {
+func dumpFnTable(buf *[]byte, end binary.ByteOrder, fn *FnProto, strs map[string]int64) error {
 	if err := dump(buf, end, int64(len(fn.FnTable))); err != nil {
 		return fmt.Errorf("dumpFnTable: %w", err)
 	}
 	for _, proto := range fn.FnTable {
-		if err := dumpFn(buf, end, proto); err != nil {
+		if err := dumpFn(buf, end, proto, strs); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func undumpFnTable(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
+func undumpFnTable(buf io.Reader, end binary.ByteOrder, fn *FnProto, strs *[]string) error {
 	size, err := undumpSize(buf, end)
 	if err != nil {
 		return fmt.Errorf("undumpFnTable: %w", err)
@@ -743,7 +780,7 @@ func undumpFnTable(buf io.Reader, end binary.ByteOrder, fn *FnProto) error {
 	fn.FnTable = make([]*FnProto, size)
 	for i := range size {
 		proto := &FnProto{}
-		if err := undumpFn(buf, end, proto); err != nil {
+		if err := undumpFn(buf, end, proto, strs); err != nil {
 			return err
 		}
 		fn.FnTable[i] = proto

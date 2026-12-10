@@ -32,10 +32,10 @@
     - [ ] An `__index` function reached through a chain of `__index` tables is called with the
           original table, Lua passes the table at that point of the chain.
     - [ ] `debug.traceback` ignores its `level` argument and always includes the whole callstack.
-- [ ] constant Upvalue replacement so just value is passed and upvalue does not need to remain opened.
 - [ ] Post Parse Optimization
     - [ ] Loop unrolling.
     - [ ] Pigeonhole optimizations on bytecode
+- [x] constant Upvalue replacement so just value is passed and upvalue does not need to remain opened.
 - [x] `global` keyword https://www.lua.org/manual/5.5/manual.html#2.2
 - [x] named varargs `...name`
 - [x] LuaJIT additions https://github.com/LuaJIT/LuaJIT/issues/1475

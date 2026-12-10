@@ -16,7 +16,7 @@ func createMathLib() *Table {
 			"maxinteger": int64(math.MaxInt64),
 			"mininteger": int64(math.MinInt64),
 			"pi":         float64(math.Pi),
-			"abs":        stdMathFn("abs", false, math.Abs),
+			"abs":        Fn("math.abs", stdMathAbs),
 			"acos":       stdMathFn("acos", true, math.Acos),
 			"asin":       stdMathFn("asin", true, math.Asin),
 			"atan":       stdMathFn("atan", true, math.Atan),
@@ -50,35 +50,63 @@ func stdMathFn(name string, mustFloat bool, fn func(float64) float64) *GoFunc {
 			if err := assertArguments(args, "math."+name, "number"); err != nil {
 				return nil, err
 			}
-			num := toFloat(args[0])
-			var res any = fn(num)
 			if _, isInt := args[0].(int64); isInt && !mustFloat {
-				res = toInt(res)
+				return []any{args[0]}, nil
+			}
+			res := fn(toFloat(args[0]))
+			if ival, fits := toIntExact(res); fits && !mustFloat {
+				return []any{ival}, nil
 			}
 			return []any{res}, nil
 		},
 	}
 }
 
-func stdMathModf(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "math.modf", "number"); err != nil {
+// isIntArg reports if an argument is an integer before assertArguments converts
+// numeric strings, which Lua treats as floats.
+func isIntArg(args []any, idx int) bool {
+	if idx >= len(args) {
+		return false
+	}
+	_, isInt := args[idx].(int64)
+	return isInt
+}
+
+func stdMathAbs(_ *VM, args []any) ([]any, error) {
+	isInt := isIntArg(args, 0)
+	if err := assertArguments(args, "math.abs", "number"); err != nil {
 		return nil, err
 	}
-	n, frac := math.Modf(toFloat(args[0]))
-	var res any = n
-	if _, isInt := args[0].(int64); isInt {
-		res = toInt(res)
+	if ival := toInt(args[0]); isInt {
+		if ival < 0 {
+			ival = -ival // like Lua, the absolute value of mininteger wraps to itself
+		}
+		return []any{ival}, nil
 	}
-	return []any{res, frac}, nil
+	return []any{math.Abs(toFloat(args[0]))}, nil
+}
+
+func stdMathModf(_ *VM, args []any) ([]any, error) {
+	isInt := isIntArg(args, 0)
+	if err := assertArguments(args, "math.modf", "number"); err != nil {
+		return nil, err
+	} else if isInt {
+		return []any{args[0], 0.0}, nil
+	}
+	num := toFloat(args[0])
+	intPart, frac := math.Modf(num)
+	if intPart == num {
+		frac = 0 // like Lua, infinities have no fractional part
+	}
+	return []any{intPart, frac}, nil
 }
 
 func stdMathFmod(_ *VM, args []any) ([]any, error) {
+	bothInt := isIntArg(args, 0) && isIntArg(args, 1)
 	if err := assertArguments(args, "math.fmod", "number", "number"); err != nil {
 		return nil, err
 	}
-	a, aIsInt := args[0].(int64)
-	b, bIsInt := args[1].(int64)
-	if aIsInt && bIsInt {
+	if a, b := toInt(args[0]), toInt(args[1]); bothInt {
 		if b == 0 {
 			return nil, argumentErr(2, "math.fmod", errors.New("zero"))
 		}
@@ -152,8 +180,10 @@ func stdMathRandom(_ *VM, args []any) ([]any, error) {
 func stdMathToInteger(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "math.tointeger", "value"); err != nil {
 		return nil, err
+	} else if ival, isInt := toIntExact(toNumberArg(args[0])); isInt {
+		return []any{ival}, nil
 	}
-	return []any{toInt(args[0])}, nil
+	return []any{nil}, nil
 }
 
 func stdMathType(_ *VM, args []any) ([]any, error) {
