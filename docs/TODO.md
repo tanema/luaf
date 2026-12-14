@@ -1,4 +1,6 @@
 ## Unfinished
+
+- [ ] Error messages still aren't quite right.
 - [ ] Finish integrating the math tests.
     - [ ] Parsing huge numbers. There are numbers that just overflow int64 but lua can parse them somehow 
           this may require a huge rewrite in how I pass around values and I am not excited about it.
@@ -31,7 +33,6 @@
           can have `__index`, `__len`, `__add` and so on. The events tests for it were not migrated.
     - [ ] An `__index` function reached through a chain of `__index` tables is called with the
           original table, Lua passes the table at that point of the chain.
-    - [ ] `debug.traceback` ignores its `level` argument and always includes the whole callstack.
 - [ ] Post Parse Optimization
     - [ ] Loop unrolling.
     - [ ] Pigeonhole optimizations on bytecode
@@ -50,17 +51,18 @@
     - [x] Ternary ?: conditional operator `local a = ok ? "yes" : "no"`
     - [x] Short Function Expression examples: `f = a -> a+1`  `f = |a| -> a+1` `f = |a| -> do return a+1 end`
 
-## Features
+## Additional Features
+
 - [x] `io`&`os` module extention to support lfs type behaviour.
     - [x] io.stat(filepath) (table|nil)
+    - [x] io.touch(filepath [, atime [, mtime]]) (true|nil, nil|error)
     - [x] io.dir(path) (entry paths) // for i, path in ipairs(io.dir("~/.config")) do end
     - [x] io.walk(path, fn) (error|nil) // for i, path in ipairs(io.dir("~/.config")) do end
-    - [x] io.chdir(path) (true|nil, nil|error) 
-    - [x] io.currentdir() (string with the current working directory or nil)
-    - [x] io.link(old, new[, symlink]) (true|nil, nil|error)
-    - [x] io.mkdir(dirname) (true|nil, nil|error)
-    - [x] io.rmdir (dirname) (true|nil, nil|error)
-    - [x] io.touch(filepath [, atime [, mtime]]) (true|nil, nil|error)
+    - [x] os.chdir(path) (true|nil, nil|error) 
+    - [x] os.currentdir() (string with the current working directory or nil)
+    - [x] os.link(old, new[, symlink]) (true|nil, nil|error)
+    - [x] os.mkdir(dirname) (true|nil, nil|error)
+    - [x] os.rmdir (dirname) (true|nil, nil|error)
 - [ ] Subcommands
     - [ ] `test` run builtin testing functionality on codebase
         - [x] Loads all `*_test.lua` files in paths and runs them, with describe defined.
@@ -115,8 +117,9 @@
     - [ ] Disable libs like `os` to disable file access
 - [ ] string interpolation `a = "Hello ${name}"`
 - [ ] Libraries
-    - [ ] http
-    - [ ] ui
+    - [ ] socket
+        - [ ] http (http socket usage only and web traffic)
+        - [ ] url (url parsing)
     - [ ] table extensions
         - `to_a` take only sequential part of table
         - `to_h` take only keyed part of table

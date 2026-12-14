@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"os"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -16,6 +17,7 @@ var testCommand = Command{
 	Description: "Run automated tests at specified paths",
 	Flags: func(flagSet *pflag.FlagSet) {
 		flagSet.BoolP("verbose", "v", false, "verbose test output.")
+		flagSet.Bool("no-color", false, "disable colored test output, also disabled by setting NO_COLOR.")
 	},
 	Cmd: runTest,
 }
@@ -42,6 +44,17 @@ func runTest(flags *pflag.FlagSet, args []string) error {
 			return err
 		}
 	}
+	stat, _ := os.Stdout.Stat()
+	stdoutIsTerminal := stat != nil && stat.Mode()&os.ModeCharDevice != 0
+	if useColor(mustFlag(flags.GetBool("no-color")), stdoutIsTerminal, os.Getenv("NO_COLOR")) {
+		if err = vm.SetGlobal("color", true); err != nil {
+			return err
+		}
+	}
 	_, err = vm.Eval(fn)
 	return err
+}
+
+func useColor(noColorFlag, stdoutIsTerminal bool, noColorEnv string) bool {
+	return !noColorFlag && noColorEnv == "" && stdoutIsTerminal
 }

@@ -278,7 +278,7 @@ func newUserErr(vm *VM, level int, val any) error {
 		Line:      ci.Line,
 		Column:    ci.Column,
 		Err:       err,
-		Traceback: vm.formatCallstack(),
+		Traceback: vm.formatCallstack(1, 0),
 		Value:     val,
 	}
 }
@@ -306,20 +306,23 @@ func newRuntimeErr(vm *VM, li parse.LineInfo, err error) error {
 		Line:      ci.Line,
 		Column:    ci.Column,
 		Err:       err,
-		Traceback: vm.formatCallstack(),
+		Traceback: vm.formatCallstack(0, li.Line),
 	}
 }
 
-func (vm *VM) formatCallstack() []string {
+func (vm *VM) formatCallstack(level, topLine int64) []string {
 	parts := []string{}
-	for i := range vm.callDepth {
-		info := vm.callStack[i]
-		if strings.HasPrefix(info.filename, "<") && strings.HasSuffix(info.filename, ">") {
+	for i := vm.callDepth - max(level, 0); i >= 0; i-- {
+		line := topLine
+		if i < vm.callDepth {
+			line = vm.callStack[i+1].Line
+		}
+		if info := vm.callStack[i]; strings.HasPrefix(info.filename, "<") && strings.HasSuffix(info.filename, ">") {
 			parts = append(parts, fmt.Sprintf("\t%v %v", info.filename, info.name))
 		} else if strings.HasPrefix(info.name, "<") && strings.HasSuffix(info.name, ">") {
 			parts = append(parts, fmt.Sprintf("\t%v %v", info.filename, info.name))
 		} else {
-			parts = append(parts, fmt.Sprintf("\t%v:%v: in %v", info.filename, info.Line, info.name))
+			parts = append(parts, fmt.Sprintf("\t%v:%v: in %v", info.filename, line, info.name))
 		}
 	}
 

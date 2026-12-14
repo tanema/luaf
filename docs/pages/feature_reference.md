@@ -49,6 +49,10 @@ compound assignments, shorthand function definition, nil coalescing and more!
   - Short Function Expression examples: `f = a -> a+1`  `f = |a| -> a+1` `f = |a| -> do return a+1 end`
     - Allows `a = -> print("hi")` assignment without any params or param bars
 - Built in subcommands
-    - `luaf test` will find paths that end with `_test.lua` and run them.
+    - `luaf test` will find paths that end with `_test.lua` and run them. Tests are written
+      RSpec style with the globals `describe`, `it`, `setup`, `teardown`, `beforeEach`,
+      `afterEach`, `pending` and `fail`, and `assert` is extended with matchers such as
+      `assert.Eq` and `assert.Error`. Output is colored when stdout is a terminal, which can be
+      disabled with `--no-color` or by setting `NO_COLOR`.
     - `luaf doc` will generate documentation based on doc tags in the source code.
     - others that are not yet complete such as `lint`, `fmt`, and `lsp`.

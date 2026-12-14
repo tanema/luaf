@@ -1,4 +1,3 @@
-local util = require("test.util")
 local assert = {}
 
 local function fmtVal(v) return type(v) == "string" and string.format("%q", v) or tostring(v) end
@@ -27,7 +26,7 @@ local function customAssert(got, msg, assertMsg, ...)
   local base = location .. string.format(assertMsg, table.unpack(msgVals, 1, vals.n))
   if msg ~= nil and msg ~= "" then base = base .. " (" .. tostring(msg) .. ")" end
 
-  util.fail(base)
+  fail(base)
 end
 
 local function deepEq(expected, actual)

@@ -33,8 +33,8 @@ func createDebugLib() *Table {
 
 // stdDebugTraceback implements debug.traceback([thread,] [message [, level]]). Like
 // Lua a message that is not a string or number is returned unchanged, so it can be
-// used as an xpcall message handler for error objects. The level is accepted but
-// the whole callstack is always included.
+// used as an xpcall message handler for error objects. The level is where the
+// traceback starts: 1 (the default) is the function that called traceback.
 func stdDebugTraceback(vm *VM, args []any) ([]any, error) {
 	thread := vm
 	if len(args) > 0 {
@@ -42,10 +42,20 @@ func stdDebugTraceback(vm *VM, args []any) ([]any, error) {
 			thread, args = th, args[1:]
 		}
 	}
+
+	level := int64(1)
+	if thread != vm {
+		level = 0
+	}
 	var msg any
 	if len(args) > 0 {
 		msg = args[0]
 	}
+
+	if len(args) > 1 {
+		level = toInt(args[1])
+	}
+
 	if msg != nil && !isString(msg) && !isNumber(msg) {
 		return []any{msg}, nil
 	}
@@ -55,7 +65,7 @@ func stdDebugTraceback(vm *VM, args []any) ([]any, error) {
 		sb.WriteString("\n")
 	}
 	sb.WriteString("stack traceback:")
-	for _, line := range thread.formatCallstack() {
+	for _, line := range thread.formatCallstack(level, 0) {
 		sb.WriteString("\n")
 		sb.WriteString(line)
 	}

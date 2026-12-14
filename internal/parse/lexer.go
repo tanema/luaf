@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/tanema/luaf/internal/lerrors"
 )
@@ -283,7 +282,7 @@ func (lex *lexer) Next() (*token, error) {
 			return lex.tokenVal(tokenDivide)
 		}
 	case '.':
-		if unicode.IsDigit(peekCh) {
+		if isDigit(peekCh) {
 			return lex.parseNumber(ch)
 		} else if peekCh == '.' {
 			if _, err := lex.next(); err != nil {
@@ -360,9 +359,9 @@ func (lex *lexer) Next() (*token, error) {
 	case '_':
 		return lex.parseIdentifier(ch)
 	default:
-		if unicode.IsDigit(ch) {
+		if isDigit(ch) {
 			return lex.parseNumber(ch)
-		} else if unicode.IsLetter(ch) {
+		} else if isLetter(ch) {
 			return lex.parseIdentifier(ch)
 		}
 		return nil, lex.errf("unexpected character %v", string(ch))
@@ -406,7 +405,7 @@ func (lex *lexer) parseIdentifier(start rune) (*token, error) {
 	}
 
 	for {
-		if peekCh := lex.peek(); unicode.IsLetter(peekCh) || unicode.IsDigit(peekCh) || peekCh == '_' {
+		if peekCh := lex.peek(); isLetter(peekCh) || isDigit(peekCh) || peekCh == '_' {
 			if ch, err := lex.next(); err != nil {
 				return nil, err
 			} else if _, err := ident.WriteRune(ch); err != nil {
@@ -565,12 +564,12 @@ func (lex *lexer) parseString(delimiter rune) (*token, error) {
 				}
 
 				str.WriteByte(byte(ivalue))
-			} else if unicode.IsDigit(ch2) {
+			} else if isDigit(ch2) {
 				var number bytes.Buffer
 				number.WriteRune(ch2)
 
 				for range 2 {
-					if !unicode.IsDigit(lex.peek()) {
+					if !isDigit(lex.peek()) {
 						break
 					}
 					nextCh, err := escNext("decimal escape too large")
@@ -633,7 +632,7 @@ func (lex *lexer) parseNumber(start rune) (*token, error) {
 	}
 
 	expo := []rune{'e', 'E'}
-	digit := unicode.IsDigit
+	digit := isDigit
 	if isHex {
 		expo = []rune{'p', 'P'}
 		digit = isHexDigit
@@ -667,7 +666,7 @@ digitScan:
 	}
 
 	// if touching a number put it in buffer to raise parsing error below
-	if peekCh := lex.peek(); unicode.IsLetter(peekCh) {
+	if peekCh := lex.peek(); isLetter(peekCh) {
 		if err := lex.writeNext(&number); err != nil {
 			return nil, err
 		}
@@ -831,7 +830,7 @@ func (lex *lexer) parseBracketed() (string, error) {
 }
 
 func isHexDigit(ch rune) bool {
-	return unicode.IsDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+	return isDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
 }
 
 func encodeUTF8Escape(x uint32) []byte {
@@ -852,4 +851,12 @@ func encodeUTF8Escape(x uint32) []byte {
 	}
 	buf[6-n] = byte((^mfb << 1) | x)
 	return buf[6-n:]
+}
+
+func isDigit(ch rune) bool {
+	return ch >= '0' && ch <= '9'
+}
+
+func isLetter(ch rune) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
 }

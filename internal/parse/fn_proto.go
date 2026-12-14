@@ -261,6 +261,16 @@ func (fn *FnProto) addConst(p *Parser, val any) (uint16, error) {
 	if len(fn.Constants) == p.config.MaxConst {
 		return 0, fmt.Errorf("constant overflow while adding %v", val)
 	}
+	if s, ok := val.(string); ok {
+		if p.strings == nil {
+			p.strings = map[string]string{}
+		}
+		if interned, found := p.strings[s]; found {
+			val = interned
+		} else {
+			p.strings[s] = s
+		}
+	}
 	fn.Constants = append(fn.Constants, val)
 	return uint16(len(fn.Constants) - 1), nil
 }

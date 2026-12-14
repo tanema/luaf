@@ -33,6 +33,7 @@ type (
 		syntaxLevel   int
 		references    []Reference
 		constRefs     map[expression]string // folded constants by the name they were referenced with
+		strings       map[string]string
 		inTernaryTrue bool
 	}
 )

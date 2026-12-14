@@ -89,7 +89,7 @@ local function inspect(tbl, indent)
 end
 
 local function builtinTestingRun()
-  local t = require("test")
+  local spec = require("testing")
   local suffix = "_test.lua"
   local dirPath = arg[0]
 
@@ -99,10 +99,10 @@ local function builtinTestingRun()
   if err then error(dirPath .. "does not exist: " .. tostring(err)) end
 
   if not info.dir then
-    t.suite(dirPath)
+    require(dirPath)
   else
     local walkErr = io.walk(dirPath, function(path, info)
-      if not info.dir and info.name:sub(-#suffix) == suffix then t.suite(path) end
+      if not info.dir and info.name:sub(-#suffix) == suffix then require(path) end
     end)
     if walkErr ~= nil then
       print(walkErr)
@@ -110,7 +110,7 @@ local function builtinTestingRun()
     end
   end
 
-  t.run({ verbose = _G["verbose"] })
+  if not spec.run({ verbose = _G["verbose"], color = _G["color"] }) then os.exit(1) end
 end
 
 local repl = {
@@ -163,6 +163,8 @@ end
 
 -- Standard Library Implementations in Lua rather than host lang.
 -- These are methods that are often just aliases or reduced functionality of other APIs.
+-- The ideal is to have everything that is possible in the standard library written
+-- in lua so that if we implement a JIT, it can be optimized as well.
 debug.debug = function() repl:run("lua_debug>", "cont") end
 ---@TODO these are just the same, but the std functions need more restrictions.
 setmetatable = debug.setmetatable

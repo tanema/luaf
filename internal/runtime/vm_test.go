@@ -12,6 +12,7 @@ import (
 
 	"github.com/tanema/luaf/internal/bytecode"
 	"github.com/tanema/luaf/internal/conf"
+	"github.com/tanema/luaf/internal/lerrors"
 	"github.com/tanema/luaf/internal/parse"
 )
 
@@ -1172,6 +1173,38 @@ func TestVM_Ternary(t *testing.T) {
 	result, err := vm.Eval(fn)
 	require.NoError(t, err)
 	assert.Equal(t, []any{"f", "f", "t", "t", "f", "t"}, result)
+}
+
+func TestVM_ErrorTraceback(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		src  string
+		want []string
+	}{
+		"error keeps the raising function": {
+			src:  "local function raiser()\n  error('boom')\nend\nraiser()",
+			want: []string{"\ttest:2: in raiser", "\ttest:4: in main"},
+		},
+		"runtime error includes the erroring function": {
+			src:  "local function nilIndex()\n  local x = nil\n  return x.y\nend\nnilIndex()",
+			want: []string{"\ttest:3: in nilIndex", "\ttest:5: in main"},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fn, err := parse.Parse("test", strings.NewReader(tc.src), parse.ModeText, conf.New())
+			require.NoError(t, err)
+			vm, err := New(context.Background(), conf.New())
+			require.NoError(t, err)
+			_, err = vm.Eval(fn)
+			luaErr, ok := errors.AsType[*lerrors.Error](err)
+			require.True(t, ok, err)
+			assert.Equal(t, tc.want, luaErr.Traceback)
+		})
+	}
 }
 
 func TestVM_CallVarargLeak(t *testing.T) {

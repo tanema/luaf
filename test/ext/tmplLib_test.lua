@@ -1,29 +1,27 @@
-local t = require("internal.runtime.lib.test")
 local tmpl = require("internal.runtime.lib.tmpl")
-local tmplTests = {}
 
-function tmplTests.testSimpleTemplate()
-  local render = tmpl.parse("Hello <%= name %>")
-  local actual = render({ name = "tim" })
-  local expected = "Hello tim"
-  t.assert.Eq(expected, actual)
-end
+describe("tmpl lib", function()
+	it("renders a simple template", function()
+		local render = tmpl.parse("Hello <%= name %>")
+		local actual = render({ name = "tim" })
+		local expected = "Hello tim"
+		assert.Eq(expected, actual)
+	end)
 
-function tmplTests.testRender()
-  local actual = tmpl.render("Hello <%= name %>", { name = "tim" })
-  local expected = "Hello tim"
-  t.assert.Eq(expected, actual)
-end
+	it("can render", function()
+		local actual = tmpl.render("Hello <%= name %>", { name = "tim" })
+		local expected = "Hello tim"
+		assert.Eq(expected, actual)
+	end)
 
-function tmplTests.testLogicInTmpl()
-  local render = tmpl.parse("Hello <% if showName then %><%= name %><% else %><%= anonName %><% end %>")
-  local actual = render({
-    showName = false,
-    name = "tim",
-    anonName = "buddy",
-  })
-  local expected = "Hello buddy"
-  t.assert.Eq(expected, actual)
-end
-
-return tmplTests
+	it("allows logic in tmpl", function()
+		local render = tmpl.parse("Hello <% if showName then %><%= name %><% else %><%= anonName %><% end %>")
+		local actual = render({
+			showName = false,
+			name = "tim",
+			anonName = "buddy",
+		})
+		local expected = "Hello buddy"
+		assert.Eq(expected, actual)
+	end)
+end)

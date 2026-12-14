@@ -168,15 +168,22 @@ func searchUserModules(vm *VM, modName string) (bool, any, error) {
 }
 
 func generateUserSearchPaths(modName, dirPath, sep, rep string) []string {
+	isFilePath := strings.HasSuffix(modName, ".lua") || filepath.IsAbs(modName)
+	searchedPaths := []string{}
+	if isFilePath {
+		searchedPaths = append(searchedPaths, filepath.Clean(modName))
+	}
 	modName = strings.TrimSuffix(modName, ".lua")
-	modName = strings.TrimPrefix(modName, dirPath)
-	modName = strings.ReplaceAll(modName, sep, rep)
-	searchedPaths := []string{modName, filepath.Join(dirPath, modName)}
+	modName = strings.TrimPrefix(modName, dirPath+string(filepath.Separator))
+	if !isFilePath && sep != "" {
+		modName = strings.ReplaceAll(modName, sep, rep)
+	}
+	searchedPaths = append(searchedPaths, modName, filepath.Join(dirPath, modName))
 	for pathTmpl := range strings.SplitSeq(searchPaths, pkgTemplateSeparator) {
 		if strings.HasPrefix(pathTmpl, "./") {
 			pathTmpl = fmt.Sprintf("%v%v", dirPath, strings.TrimPrefix(pathTmpl, "."))
 		}
-		searchedPaths = append(searchedPaths, strings.ReplaceAll(pathTmpl, pkgSubstitutionPoint, modName))
+		searchedPaths = append(searchedPaths, filepath.Clean(strings.ReplaceAll(pathTmpl, pkgSubstitutionPoint, modName)))
 	}
 	return searchedPaths
 }
