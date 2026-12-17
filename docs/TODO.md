@@ -1,6 +1,10 @@
 ## Unfinished
 
-- [ ] Error messages still aren't quite right.
+- [ ] WIP Generalize runtime for future builtin expansion.
+    - [x] Generalize package system for future builtin packages that are not required by default.
+    - [ ] Need to generalize the type/stack/heap runtime system as it is currently
+      very specific to the types that exist right now but if I want to expand general data
+      types, I can't keep adding type cases to each method like `getmetatable` or `type`
 - [ ] Finish integrating the math tests.
     - [ ] Parsing huge numbers. There are numbers that just overflow int64 but lua can parse them somehow 
           this may require a huge rewrite in how I pass around values and I am not excited about it.
@@ -117,9 +121,7 @@
     - [ ] Disable libs like `os` to disable file access
 - [ ] string interpolation `a = "Hello ${name}"`
 - [ ] Libraries
-    - [ ] socket
-        - [ ] http (http socket usage only and web traffic)
-        - [ ] url (url parsing)
+    - [ ] socket 
     - [ ] table extensions
         - `to_a` take only sequential part of table
         - `to_h` take only keyed part of table

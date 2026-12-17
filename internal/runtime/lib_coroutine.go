@@ -53,7 +53,7 @@ func stdThreadCreate(vm *VM, args []any) ([]any, error) {
 }
 
 func stdThreadIsYieldable(vm *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "coroutine.isyieldable", "~thread"); err != nil {
+	if err := assertArguments(args, "coroutine.isyieldable", "~THREAD"); err != nil {
 		return nil, err
 	}
 	thread := vm
@@ -64,21 +64,21 @@ func stdThreadIsYieldable(vm *VM, args []any) ([]any, error) {
 }
 
 func stdThreadRunning(vm *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "coroutine.running", "~thread"); err != nil {
+	if err := assertArguments(args, "coroutine.running", "~THREAD"); err != nil {
 		return nil, err
 	}
 	return []any{vm, !vm.yieldable}, nil
 }
 
 func stdThreadStatus(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "coroutine.status", "thread"); err != nil {
+	if err := assertArguments(args, "coroutine.status", "THREAD"); err != nil {
 		return nil, err
 	}
 	return []any{string(args[0].(*VM).status)}, nil
 }
 
 func stdThreadClose(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "coroutine.close", "thread"); err != nil {
+	if err := assertArguments(args, "coroutine.close", "THREAD"); err != nil {
 		return nil, err
 	}
 	thread := args[0].(*VM)
@@ -102,7 +102,7 @@ func stdThreadClose(_ *VM, args []any) ([]any, error) {
 }
 
 func stdThreadResume(vm *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "coroutine.resume", "thread"); err != nil {
+	if err := assertArguments(args, "coroutine.resume", "THREAD"); err != nil {
 		return nil, err
 	}
 	res, err := args[0].(*VM).resume(vm, args[1:])
@@ -138,7 +138,7 @@ func stdThreadWrap(vm *VM, args []any) ([]any, error) {
 }
 
 func stdThreadToString(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "thread:__tostring", "thread"); err != nil {
+	if err := assertArguments(args, "thread:__tostring", "THREAD"); err != nil {
 		return nil, err
 	}
 	return []any{ToString(args[0])}, nil

@@ -269,7 +269,7 @@ func newUserErr(vm *VM, level int, val any) error {
 		err = errors.New(str)
 		val = str
 	} else {
-		err = fmt.Errorf("(error object is a %v value)", typeName(val))
+		err = fmt.Errorf("(error object is a %v value)", nameOfType(val))
 	}
 
 	return &lerrors.Error{

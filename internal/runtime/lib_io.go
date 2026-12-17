@@ -74,7 +74,7 @@ func createIOLib() *Table {
 
 // openFileArg returns the file argument of a file method, which must be open.
 func openFileArg(args []any, method string) (*File, error) {
-	if err := assertArguments(args, method, "file"); err != nil {
+	if err := assertArguments(args, method, "FILE*"); err != nil {
 		return nil, err
 	}
 	file := args[0].(*File)
@@ -93,7 +93,7 @@ func defaultFile(file *File, kind string) (*File, error) {
 }
 
 func stdIOClose(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "io.close", "~file"); err != nil {
+	if err := assertArguments(args, "io.close", "~FILE*"); err != nil {
 		return nil, err
 	} else if len(args) == 0 || args[0] == nil {
 		return defaultOutput.Close(), nil
@@ -122,7 +122,7 @@ func stdIOFileGC(_ *VM, args []any) ([]any, error) {
 }
 
 func stdIOFileString(_ *VM, args []any) ([]any, error) {
-	if err := assertArguments(args, "file:__tostring", "file"); err != nil {
+	if err := assertArguments(args, "file:__tostring", "FILE*"); err != nil {
 		return nil, err
 	}
 	return []any{args[0].(*File).String()}, nil
@@ -199,7 +199,7 @@ func stdIOType(_ *VM, args []any) ([]any, error) {
 // setDefaultFile implements io.input and io.output: a file name is opened with
 // mode, a file is used as is and either way the current default is returned.
 func setDefaultFile(args []any, name, mode string, current **File) ([]any, error) {
-	if err := assertArguments(args, name, "~file|string"); err != nil {
+	if err := assertArguments(args, name, "~FILE*|string"); err != nil {
 		return nil, err
 	}
 	if len(args) > 0 {
@@ -234,7 +234,7 @@ func writeValues(file *File, values []any, method string, firstArg int) ([]any, 
 	var sb strings.Builder
 	for i, val := range values {
 		if !isString(val) && !isNumber(val) {
-			return nil, argumentErr(firstArg+i, method, fmt.Errorf("string expected, got %s", typeName(val)))
+			return nil, argumentErr(firstArg+i, method, fmt.Errorf("string expected, got %s", nameOfType(val)))
 		}
 		if fval, isFloat := val.(float64); isFloat {
 			sb.WriteString(parse.FormatFloatG(fval))
@@ -397,7 +397,7 @@ func stdIOFileSeek(_ *VM, args []any) ([]any, error) {
 	file, err := openFileArg(args, "file:seek")
 	if err != nil {
 		return nil, err
-	} else if err := assertArguments(args, "file:seek", "file", "~string", "~number"); err != nil {
+	} else if err := assertArguments(args, "file:seek", "FILE*", "~string", "~number"); err != nil {
 		return nil, err
 	}
 	whence := seekCur
@@ -422,7 +422,7 @@ func stdIOFileSetvbuf(_ *VM, args []any) ([]any, error) {
 	file, err := openFileArg(args, "file:setvbuf")
 	if err != nil {
 		return nil, err
-	} else if err := assertArguments(args, "file:setvbuf", "file", "string", "~number"); err != nil {
+	} else if err := assertArguments(args, "file:setvbuf", "FILE*", "string", "~number"); err != nil {
 		return nil, err
 	}
 	mode := args[1].(string)

@@ -46,6 +46,17 @@ var (
 			"searchpath": Fn("package.searchpath", stdPkgSearchPath),
 		},
 	}
+	stdBuiltinPkgs  = []string{"coroutine", "debug", "io", "math", "os", "string", "table", "utf8"}
+	builtinPackages = map[string]func() *Table{
+		"coroutine": createCoroutineLib,
+		"debug":     createDebugLib,
+		"io":        createIOLib,
+		"math":      createMathLib,
+		"os":        createOSLib,
+		"string":    createStringLib,
+		"table":     createTableLib,
+		"utf8":      createUtf8Lib,
+	}
 )
 
 func stdRequire(vm *VM, args []any) ([]any, error) {
@@ -87,17 +98,7 @@ func searchLibCache(_ *VM, modName string) (bool, any, error) {
 }
 
 func searchStdLib(_ *VM, modName string) (bool, any, error) {
-	std := map[string]func() *Table{
-		"coroutine": createCoroutineLib,
-		"debug":     createDebugLib,
-		"io":        createIOLib,
-		"math":      createMathLib,
-		"os":        createOSLib,
-		"string":    createStringLib,
-		"table":     createTableLib,
-		"utf8":      createUtf8Lib,
-	}
-	mod, found := std[modName]
+	mod, found := builtinPackages[modName]
 	if !found {
 		return false, nil, nil
 	}

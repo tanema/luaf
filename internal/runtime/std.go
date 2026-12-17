@@ -24,55 +24,41 @@ var (
 )
 
 func createDefaultEnv(withLibs bool) *Table {
-	env := &Table{
-		hashtable: map[any]any{
-			"_LUAF_ENV":      true, // a variable to help check compatibility.
-			"HOST_OS":        runtime.GOOS,
-			"HOST_ARCH":      runtime.GOARCH,
-			"_VERSION":       conf.LUAVERSION,
-			"collectgarbage": Fn("collectgarbage", stdCollectgarbage),
-			"error":          Fn("error", stdError),
-			"load":           Fn("load", stdLoad),
-			"loadfile":       Fn("loadfile", stdLoadFile),
-			"next":           Fn("next", stdNext),
-			"rawequal":       Fn("rawequal", stdRawEq),
-			"rawget":         Fn("rawget", stdRawGet),
-			"rawlen":         Fn("rawlen", stdRawLen),
-			"rawset":         Fn("rawset", stdRawSet),
-			"require":        Fn("require", stdRequire),
-			"tonumber":       Fn("tonumber", stdToNumber),
-			"tostring":       Fn("tostring", stdToString),
-			"type":           Fn("type", stdType),
-			"warn":           Fn("warn", stdWarn),
-			"xpcall":         yieldableFn("xpcall", stdXPCall),
-			"package":        stdPackageLib,
-		},
-	}
-	libLoaderMux.Lock()
-	if withLibs && !libsLoaded {
-		stdPkgFactories := map[string]func() *Table{
-			"coroutine": createCoroutineLib,
-			"debug":     createDebugLib,
-			"io":        createIOLib,
-			"math":      createMathLib,
-			"os":        createOSLib,
-			"string":    createStringLib,
-			"table":     createTableLib,
-			"utf8":      createUtf8Lib,
+	env := NewTable(nil, map[any]any{
+		"_LUAF_ENV":      true, // a variable to help check compatibility.
+		"HOST_OS":        runtime.GOOS,
+		"HOST_ARCH":      runtime.GOARCH,
+		"_VERSION":       conf.LUAVERSION,
+		"collectgarbage": Fn("collectgarbage", stdCollectgarbage),
+		"error":          Fn("error", stdError),
+		"load":           Fn("load", stdLoad),
+		"loadfile":       Fn("loadfile", stdLoadFile),
+		"next":           Fn("next", stdNext),
+		"rawequal":       Fn("rawequal", stdRawEq),
+		"rawget":         Fn("rawget", stdRawGet),
+		"rawlen":         Fn("rawlen", stdRawLen),
+		"rawset":         Fn("rawset", stdRawSet),
+		"require":        Fn("require", stdRequire),
+		"tonumber":       Fn("tonumber", stdToNumber),
+		"tostring":       Fn("tostring", stdToString),
+		"type":           Fn("type", stdType),
+		"warn":           Fn("warn", stdWarn),
+		"xpcall":         yieldableFn("xpcall", stdXPCall),
+		"package":        stdPackageLib,
+	})
+	if withLibs {
+		libLoaderMux.Lock()
+		defer libLoaderMux.Unlock()
+		if !libsLoaded {
+			for _, name := range stdBuiltinPkgs {
+				_ = loadedPackages.Set(name, builtinPackages[name]())
+			}
+			libsLoaded = true
 		}
-		for name, fact := range stdPkgFactories {
-			lib := fact()
-			env.hashtable[name] = lib
-			loadedPackages.hashtable[name] = lib
-		}
-		libsLoaded = true
-	} else if withLibs && libsLoaded {
-		stdPkgs := []string{"coroutine", "debug", "io", "math", "os", "string", "table", "utf8"}
-		for _, name := range stdPkgs {
-			env.hashtable[name] = loadedPackages.hashtable[name]
+		for _, name := range stdBuiltinPkgs {
+			_ = env.Set(name, loadedPackages.hashtable[name])
 		}
 	}
-	libLoaderMux.Unlock()
 	return env
 }
 
@@ -213,7 +199,7 @@ func warn(vm *VM, args ...any) ([]any, error) {
 
 func stdXPCall(vm *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "xpcall", "function|table", "function|table"); err != nil {
-		return []any{nil}, err
+		return []any{false}, err
 	}
 	vm.handlers = append(vm.handlers, args[1])
 	values, err := vm.call(args[0], args[2:])
@@ -387,10 +373,11 @@ func loadedChunkUpvalues(fn *parse.FnProto, env any) []*upvalueBroker {
 func assertArguments(args []any, methodName string, assertions ...string) error {
 	for i, assertion := range assertions {
 		types, optional := strings.CutPrefix(assertion, "~")
+		splitFn := func(c rune) bool { return c == '|' }
+		typeSet := strings.FieldsFunc(types, splitFn)
 		if i >= len(args) || (optional && args[i] == nil) {
 			if !optional {
-				expected := displayTypeNames(strings.Split(types, "|"))
-				return argumentErr(i+1, methodName, fmt.Errorf("%v expected, got no value", expected))
+				return argumentErr(i+1, methodName, fmt.Errorf("%v expected, got no value", fmtParamTypes(typeSet)))
 			}
 			continue
 		} else if types == "value" {
@@ -399,11 +386,11 @@ func assertArguments(args []any, methodName string, assertions ...string) error 
 			args[i] = ToString(args[i]) // numbers are accepted as strings, like luaL_checklstring
 		} else if num := coerceNumberArg(args[i], types); num != nil {
 			args[i] = num // numeric strings are accepted as numbers, like luaL_checknumber
-		} else if !typeListContains(types, typeName(args[i])) {
+		} else if !slices.Contains(typeSet, nameOfType(args[i])) {
 			return argumentErr(
 				i+1,
 				methodName,
-				fmt.Errorf("%v expected, got %v", displayTypeNames(strings.Split(types, "|")), nameOfType(args[i])),
+				fmt.Errorf("%v expected, got %v", fmtParamTypes(typeSet), nameOfType(args[i])),
 			)
 		}
 	}
@@ -419,22 +406,11 @@ func coerceNumberArg(arg any, types string) any {
 	return toNumberArg(arg)
 }
 
-// typeListContains checks a "|" separated list of type names without allocating,
-// since it runs on every call of a builtin function.
-func typeListContains(types, name string) bool {
-	for types != "" {
-		var typ string
-		typ, types, _ = strings.Cut(types, "|")
-		if typ == name {
-			return true
-		}
-	}
-	return false
-}
-
-func displayTypeNames(types []string) string {
-	if slices.Contains(types, "file") {
-		return "FILE*"
+func fmtParamTypes(types []string) string {
+	if len(types) == 1 {
+		return types[0]
+	} else if len(types) == 2 {
+		return fmt.Sprintf("%v or %v", types[0], types[1])
 	}
 	return strings.Join(types, ", ")
 }
@@ -444,8 +420,7 @@ func argumentErr(nArg int, methodName string, err error) error {
 }
 
 func getErrVal(err error) any {
-	var luaErr *lerrors.Error
-	if errors.As(err, &luaErr) {
+	if luaErr, ok := errors.AsType[*lerrors.Error](err); ok {
 		if luaErr.Kind == lerrors.UserErr {
 			return luaErr.Value
 		}

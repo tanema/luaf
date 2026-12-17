@@ -40,7 +40,6 @@ func createStringLib() *Table {
 	// if the strings are convertable into numbers.
 	stringMetaTable = &Table{
 		hashtable: map[any]any{
-			string(parse.MetaName):  "STRING",
 			string(parse.MetaAdd):   strArith(parse.MetaAdd),
 			string(parse.MetaSub):   strArith(parse.MetaSub),
 			string(parse.MetaMul):   strArith(parse.MetaMul),
@@ -85,7 +84,7 @@ func strArith(op parse.MetaMethod) *GoFunc {
 			if method := findMetavalue(op, rval); method != nil && !isString(rval) {
 				return vm.call(method, []any{lval, rval})
 			}
-			return nil, fmt.Errorf("cannot %v %v and %v", op, typeName(lval), typeName(rval))
+			return nil, fmt.Errorf("cannot %v %v and %v", op, nameOfType(lval), nameOfType(rval))
 		},
 	}
 }
@@ -122,7 +121,7 @@ func stdStringChar(_ *VM, args []any) ([]any, error) {
 	for i, point := range args {
 		num := toNumberArg(point)
 		if point != nil && num == nil {
-			return nil, argumentErr(i+1, "string.char", fmt.Errorf("number expected, got %v", typeName(point)))
+			return nil, argumentErr(i+1, "string.char", fmt.Errorf("number expected, got %v", nameOfType(point)))
 		} else if point == nil {
 			continue
 		}
@@ -386,7 +385,7 @@ Repl:
 // "keep the original match", are handled by the caller before this is reached).
 func gsubReplacementString(vm *VM, val any) (string, error) {
 	if _, ok := val.(string); !ok && !isNumber(val) {
-		return "", fmt.Errorf("invalid replacement value (a %s)", typeName(val))
+		return "", fmt.Errorf("invalid replacement value (a %s)", nameOfType(val))
 	}
 	return vm.toString(val)
 }

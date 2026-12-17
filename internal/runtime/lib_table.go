@@ -436,7 +436,7 @@ func stdTableInsert(vm *VM, args []any) ([]any, error) {
 	}
 	posNum := toNumberArg(args[1])
 	if posNum == nil {
-		return nil, argumentErr(2, "table.insert", fmt.Errorf("number expected, got %s", typeName(args[1])))
+		return nil, argumentErr(2, "table.insert", fmt.Errorf("number expected, got %s", nameOfType(args[1])))
 	}
 	pos := toInt(posNum)
 	if uint64(pos)-1 >= uint64(end) {

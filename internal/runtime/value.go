@@ -29,14 +29,14 @@ type (
 )
 
 const (
-	typeNameNumber   = "number"
-	typeNameBoolean  = "boolean"
-	typeNameFunction = "function"
-	typeNameTable    = "table"
-	typeNameError    = "error"
-	typeNameFile     = "file"
-	typeNameThread   = "thread"
 	typeNameNil      = "nil"
+	typeNameNumber   = "number"
+	typeNameString   = "string"
+	typeNameBoolean  = "boolean"
+	typeNameTable    = "table"
+	typeNameFunction = "function"
+	typeNameUserdata = "userdata"
+	typeNameThread   = "thread"
 )
 
 func (fn *GoFunc) String() string {
@@ -48,29 +48,6 @@ func (fn *Closure) String() string {
 		return fmt.Sprintf("function:[%s()]", fn.val.Name)
 	}
 	return fmt.Sprintf("function:[%p]", fn)
-}
-
-func typeName(in any) string {
-	switch in.(type) {
-	case int64, float64:
-		return typeNameNumber
-	case bool:
-		return typeNameBoolean
-	case *Closure, *GoFunc:
-		return typeNameFunction
-	case *Table:
-		return typeNameTable
-	case error:
-		return typeNameError
-	case *File:
-		return typeNameFile
-	case *VM:
-		return typeNameThread
-	case nil:
-		return typeNameNil
-	default:
-		return fmt.Sprintf("%T", in)
-	}
 }
 
 func getMetatable(in any) *Table {
@@ -238,7 +215,7 @@ func parseHexInt(str string) int64 {
 func ToString(val any) string {
 	switch tin := val.(type) {
 	case nil:
-		return typeName(tin)
+		return "nil"
 	case string:
 		return tin
 	case *Table:
@@ -369,22 +346,37 @@ func toIntExact(val any) (int64, bool) {
 	}
 }
 
+// nameOfType leverages __name to be able to produce a more refined type name
+// useful for error messages.
 func nameOfType(val any) string {
-	var mt *Table
-	switch tval := val.(type) {
-	case *Table:
-		mt = tval.metatable
-	case *File:
-		mt = fileMetatable
-	case *VM:
-		mt = threadMetatable
-	}
-	if mt != nil {
+	if mt := getMetatable(val); mt != nil {
 		if name, ok := mt.hashtable[string(parse.MetaName)].(string); ok {
 			return name
 		}
 	}
 	return typeName(val)
+}
+
+// typeName matches lua's `type()` method behaviour.
+func typeName(in any) string {
+	switch in.(type) {
+	case int64, float64:
+		return typeNameNumber
+	case bool:
+		return typeNameBoolean
+	case *Closure, *GoFunc:
+		return typeNameFunction
+	case *Table:
+		return typeNameTable
+	case *VM:
+		return typeNameThread
+	case string:
+		return typeNameString
+	case nil:
+		return typeNameNil
+	default:
+		return typeNameUserdata
+	}
 }
 
 func intArith(op parse.MetaMethod, lval, rval int64) int64 {

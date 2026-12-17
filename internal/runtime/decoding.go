@@ -103,7 +103,7 @@ func decodeValue(val any, out reflect.Value, visiting map[*Table]bool) error {
 }
 
 func decodeErr(val any, out reflect.Value) error {
-	return fmt.Errorf("cannot decode lua %s into %v", typeName(val), out.Type())
+	return fmt.Errorf("cannot decode lua %s into %v", nameOfType(val), out.Type())
 }
 
 func decodeString(val string, out reflect.Value) error {
