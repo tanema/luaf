@@ -329,7 +329,7 @@ func (vm *VM) Run(label, src string) error {
 }
 
 func (vm *VM) newYieldable(fn any) (*VM, error) {
-	if typeName(fn) != string(typeNameFunction) {
+	if typeName(fn) != string(TypeNameFunction) {
 		return nil, fmt.Errorf("cannot create a thread from a %s", typeName(fn))
 	}
 	return &VM{

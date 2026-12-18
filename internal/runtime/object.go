@@ -11,163 +11,166 @@ import (
 )
 
 type (
-	baseTypeName string
-	subTypeName  string
-	object       struct {
-		id        uint64
-		typeName  baseTypeName
-		subType   subTypeName
-		iVal      int64
-		fVal      float64
-		sVal      string
-		bVal      bool
-		table     *Table
-		gofunc    *GoFunc
-		closure   *Closure
-		userdata  any
-		metatable *Table
+	// BaseTypeName is the type description of a Value.
+	BaseTypeName string
+	// SubTypeName is a refinement of the BastTypeName, Number -> Integer
+	SubTypeName string
+	// Value is a representation of any value in the runtime.
+	Value struct {
+		ID        uint64
+		TypeName  BaseTypeName
+		SubType   SubTypeName
+		IVal      int64
+		FVal      float64
+		StrVal    string
+		BoolVal   bool
+		Table     *Table
+		Gofunc    *GoFunc
+		Closure   *Closure
+		Userdata  any
+		Metatable *Table
 	}
 )
 
 const (
-	typeNameNil      baseTypeName = "nil"
-	typeNameNumber   baseTypeName = "number"
-	typeNameString   baseTypeName = "string"
-	typeNameBoolean  baseTypeName = "boolean"
-	typeNameTable    baseTypeName = "table"
-	typeNameFunction baseTypeName = "function"
-	typeNameUserdata baseTypeName = "userdata"
-	typeNameThread   baseTypeName = "thread"
+	TypeNameNil      BaseTypeName = "nil"
+	TypeNameNumber   BaseTypeName = "number"
+	TypeNameString   BaseTypeName = "string"
+	TypeNameBoolean  BaseTypeName = "boolean"
+	TypeNameTable    BaseTypeName = "table"
+	TypeNameFunction BaseTypeName = "function"
+	TypeNameUserdata BaseTypeName = "userdata"
+	TypeNameThread   BaseTypeName = "thread"
 
-	subTypeInt     subTypeName = "integer"
-	subTypeFloat   subTypeName = "float"
-	subTypeGoFunc  subTypeName = "gofunc"
-	subTypeClosure subTypeName = "closure"
+	SubTypeInt     SubTypeName = "integer"
+	SubTypeFloat   SubTypeName = "float"
+	SubTypeGoFunc  SubTypeName = "gofunc"
+	SubTypeClosure SubTypeName = "closure"
 )
 
-func (obj *object) reset() {
-	obj.id = 0
-	obj.typeName = ""
-	obj.subType = ""
-	obj.iVal = 0
-	obj.fVal = 0
-	obj.sVal = ""
-	obj.bVal = false
-	obj.table = nil
-	obj.gofunc = nil
-	obj.closure = nil
-	obj.userdata = nil
-	obj.metatable = nil
+func (v *Value) reset() {
+	v.ID = 0
+	v.TypeName = ""
+	v.SubType = ""
+	v.IVal = 0
+	v.FVal = 0
+	v.StrVal = ""
+	v.BoolVal = false
+	v.Table = nil
+	v.Gofunc = nil
+	v.Closure = nil
+	v.Userdata = nil
+	v.Metatable = nil
 }
 
-func (obj *object) String() string {
-	switch obj.typeName {
-	case typeNameNil:
+func (v *Value) String() string {
+	switch v.TypeName {
+	case TypeNameNil:
 		return "nil"
-	case typeNameString:
-		return obj.sVal
-	case typeNameTable:
-		return fmt.Sprintf("table: %p", obj.table)
-	case typeNameBoolean:
-		return strconv.FormatBool(obj.bVal)
-	case typeNameNumber:
-		if obj.subType == subTypeInt {
-			return strconv.FormatInt(obj.iVal, 10)
+	case TypeNameString:
+		return v.StrVal
+	case TypeNameTable:
+		return fmt.Sprintf("table: %p", v.Table)
+	case TypeNameBoolean:
+		return strconv.FormatBool(v.BoolVal)
+	case TypeNameNumber:
+		if v.SubType == SubTypeInt {
+			return strconv.FormatInt(v.IVal, 10)
 		}
-		return parse.FormatFloat(obj.fVal)
-	case typeNameFunction:
-		if obj.subType == subTypeGoFunc {
-			return obj.gofunc.String()
+		return parse.FormatFloat(v.FVal)
+	case TypeNameFunction:
+		if v.SubType == SubTypeGoFunc {
+			return v.Gofunc.String()
 		}
-		return obj.closure.String()
+		return v.Closure.String()
 	default:
-		if obj.metatable != nil {
-			if name, ok := obj.metatable.hashtable[string(parse.MetaName)].(string); ok {
+		if v.Metatable != nil {
+			if name, ok := v.Metatable.hashtable[string(parse.MetaName)].(string); ok {
 				return name
 			}
 		}
-		return fmt.Sprintf("userdata: %p", obj.table)
+		return fmt.Sprintf("userdata: %p", v.Table)
 	}
 }
 
-func (obj *object) isEmpty() any { return obj.typeName == "" }
+func (v *Value) isEmpty() any { return v.TypeName == "" }
 
-func (obj *object) value() any {
-	switch obj.typeName {
-	case typeNameNil:
+func (v *Value) value() any {
+	switch v.TypeName {
+	case TypeNameNil:
 		return nil
-	case typeNameNumber:
-		if obj.subType == subTypeInt {
-			return obj.iVal
+	case TypeNameNumber:
+		if v.SubType == SubTypeInt {
+			return v.IVal
 		}
-		return obj.fVal
-	case typeNameString:
-		return obj.sVal
-	case typeNameBoolean:
-		return obj.bVal
-	case typeNameTable:
-		return obj.table
-	case typeNameFunction:
-		if obj.subType == subTypeClosure {
-			return obj.closure
+		return v.FVal
+	case TypeNameString:
+		return v.StrVal
+	case TypeNameBoolean:
+		return v.BoolVal
+	case TypeNameTable:
+		return v.Table
+	case TypeNameFunction:
+		if v.SubType == SubTypeClosure {
+			return v.Closure
 		}
-		return obj.gofunc
+		return v.Gofunc
 	default:
-		return obj.userdata
+		return v.Userdata
 	}
 }
 
-func (obj *object) toKey() (any, error) {
-	switch obj.typeName {
-	case typeNameNil:
+func (v *Value) toKey() (any, error) {
+	switch v.TypeName {
+	case TypeNameNil:
 		return nil, errors.New("dont use nil as a key")
 	default:
-		return obj, nil
+		return v, nil
 	}
 }
 
-func (obj *object) castToBool() bool {
-	switch obj.typeName {
-	case typeNameString, typeNameNumber, typeNameFunction, typeNameTable, typeNameUserdata, typeNameThread:
+func (v *Value) castToBool() bool {
+	switch v.TypeName {
+	case TypeNameString, TypeNameNumber, TypeNameFunction, TypeNameTable, TypeNameUserdata, TypeNameThread:
 		return true
-	case typeNameBoolean:
-		return obj.bVal
+	case TypeNameBoolean:
+		return v.BoolVal
 	default:
 		return false
 	}
 }
 
-func (obj *object) castToInt() int64 {
-	switch obj.subType {
-	case subTypeInt:
-		return obj.iVal
-	case subTypeFloat:
-		return int64(obj.fVal)
+func (v *Value) castToInt() int64 {
+	switch v.SubType {
+	case SubTypeInt:
+		return v.IVal
+	case SubTypeFloat:
+		return int64(v.FVal)
 	default:
 		return int64(math.NaN())
 	}
 }
 
-func (obj *object) castToFloat() float64 {
-	switch obj.subType {
-	case subTypeInt:
-		return float64(obj.iVal)
-	case subTypeFloat:
-		return obj.fVal
+func (v *Value) castToFloat() float64 {
+	switch v.SubType {
+	case SubTypeInt:
+		return float64(v.IVal)
+	case SubTypeFloat:
+		return v.FVal
 	default:
 		return math.NaN()
 	}
 }
 
-func (obj *object) castToNumber(base int) any {
-	switch obj.typeName {
-	case typeNameNumber:
-		if obj.subType == subTypeInt {
-			return obj.iVal
+func (v *Value) castToNumber(base int) any {
+	switch v.TypeName {
+	case TypeNameNumber:
+		if v.SubType == SubTypeInt {
+			return v.IVal
 		}
-		return obj.fVal
-	case typeNameString:
-		str := strings.TrimSpace(obj.sVal)
+		return v.FVal
+	case TypeNameString:
+		str := strings.TrimSpace(v.StrVal)
 		if hexNumberPattern.MatchString(str) {
 			if !strings.ContainsAny(str, ".pP") {
 				return parseHexInt(str)
@@ -209,9 +212,9 @@ func (obj *object) castToNumber(base int) any {
 	}
 }
 
-func (obj *object) findMetavalue(op parse.MetaMethod) any {
-	if obj.metatable != nil && obj.metatable.hashtable[string(op)] != nil {
-		return obj.metatable.hashtable[string(op)]
+func (v *Value) findMetavalue(op parse.MetaMethod) any {
+	if v.Metatable != nil && v.Metatable.hashtable[string(op)] != nil {
+		return v.Metatable.hashtable[string(op)]
 	}
 	return nil
 }

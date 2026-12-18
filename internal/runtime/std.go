@@ -282,7 +282,7 @@ func stdLoad(vm *VM, args []any) ([]any, error) {
 	chunkname := "chunk"
 	if str, isStr := args[0].(string); isStr {
 		src = str
-	} else if typeName(args[0]) == string(typeNameFunction) {
+	} else if typeName(args[0]) == string(TypeNameFunction) {
 		var buf strings.Builder
 		for {
 			res, err := vm.call(args[0], []any{})

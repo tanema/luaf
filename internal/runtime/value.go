@@ -350,21 +350,21 @@ func nameOfType(val any) string {
 func typeName(in any) string {
 	switch in.(type) {
 	case int64, float64:
-		return string(typeNameNumber)
+		return string(TypeNameNumber)
 	case bool:
-		return string(typeNameBoolean)
+		return string(TypeNameBoolean)
 	case *Closure, *GoFunc:
-		return string(typeNameFunction)
+		return string(TypeNameFunction)
 	case *Table:
-		return string(typeNameTable)
+		return string(TypeNameTable)
 	case *VM:
-		return string(typeNameThread)
+		return string(TypeNameThread)
 	case string:
-		return string(typeNameString)
+		return string(TypeNameString)
 	case nil:
-		return string(typeNameNil)
+		return string(TypeNameNil)
 	default:
-		return string(typeNameUserdata)
+		return string(TypeNameUserdata)
 	}
 }
 
