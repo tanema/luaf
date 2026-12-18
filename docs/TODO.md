@@ -2,6 +2,7 @@
 
 - [ ] WIP Generalize runtime for future builtin expansion.
     - [x] Generalize package system for future builtin packages that are not required by default.
+    - [ ] Ensure errors are handled like tables
     - [ ] Need to generalize the type/stack/heap runtime system as it is currently
       very specific to the types that exist right now but if I want to expand general data
       types, I can't keep adding type cases to each method like `getmetatable` or `type`

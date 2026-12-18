@@ -23,6 +23,12 @@ const (
 	LUAFORMAT = 0
 	// INITIALSTACKSIZE  stack size at vm startup.
 	INITIALSTACKSIZE = 128
+	// COROUTINEINITIALSTACKSIZE Initial stack size for new coroutines.
+	COROUTINEINITIALSTACKSIZE = 32
+	// INITIALCALLSTACKSIZE is the Initial callstack size to try to prevent allocations right at the start.
+	INITIALCALLSTACKSIZE = 100
+	// INITIALCOROUTINECALLSTACKSIZE Initial callstack array size, smaller because generally shorter running.
+	INITIALCOROUTINECALLSTACKSIZE = 8
 	// MAXSTACKSIZE  max stack size.
 	MAXSTACKSIZE = math.MaxInt64
 	// MAXCALLDEPTH max nested (non-tail) call depth before erroring with a stack overflow.
@@ -45,6 +51,11 @@ const (
 	MAXCALLS = 200
 	// GCPAUSE minimum number of objects before calling collection.
 	GCPAUSE = 200
+	// MAXTAGLOOP limits __index and __newindex chains, like Lua's MAXTAGLOOP, so a
+	// table that is its own __index raises an error instead of looping forever.
+	MAXTAGLOOP = 2000
+	// MAXRESUMEDEPTH is a limit on how many layers down can call resume to prevent recursive resume loops.
+	MAXRESUMEDEPTH = 200
 )
 
 // FullVersion returns the version and copyright.

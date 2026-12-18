@@ -23,6 +23,7 @@ type (
 		openBrokers  []*upvalueBroker // upvals created by the scope
 		tbcValues    []int64          // values that require closing
 		framePointer int64            // stack pointer to 0 of the running frame
+		top          int64            // stack index past the frame's last register
 		pc           int64
 		finish       bool  // frame was called from Go and was linked to prev after a yield
 		protected    bool  // finish frame was called by xpcall and should catch errors
@@ -83,15 +84,6 @@ const (
 	threadStateSuspended threadstate = "suspended"
 	threadStateNormal    threadstate = "normal"
 	threadStateDead      threadstate = "dead"
-)
-
-const (
-	// maxTagLoop limits __index and __newindex chains, like Lua's MAXTAGLOOP, so a
-	// table that is its own __index raises an error instead of looping forever.
-	maxTagLoop             = 2000
-	maxResumeDepth         = 200
-	coroutineStackSize     = 32
-	coroutineCallStackSize = 8
 )
 
 // errYield is returned by coroutine.yield to unwind to resume. It carries no state
@@ -263,7 +255,7 @@ func buildVM(ctx context.Context, env *Table, cfg conf.Config, args []any) *VM {
 		ctx:       ctx,
 		cancel:    cancel,
 		callDepth: -1,
-		callStack: make([]callInfo, 100),
+		callStack: make([]callInfo, conf.INITIALCALLSTACKSIZE),
 		Stack:     make([]any, cfg.InitialStackSize),
 		env:       env,
 		status:    threadStateRunning,
@@ -337,17 +329,15 @@ func (vm *VM) Run(label, src string) error {
 }
 
 func (vm *VM) newYieldable(fn any) (*VM, error) {
-	if typeName(fn) != typeNameFunction {
+	if typeName(fn) != string(typeNameFunction) {
 		return nil, fmt.Errorf("cannot create a thread from a %s", typeName(fn))
 	}
-	// coroutines share the parent's context so they stop with it, and start small
-	// because generators rarely need deep stacks.
 	return &VM{
 		ctx:       vm.ctx,
 		cancel:    vm.cancel,
 		callDepth: -1,
-		callStack: make([]callInfo, 0, coroutineCallStackSize),
-		Stack:     make([]any, coroutineStackSize),
+		callStack: make([]callInfo, 0, conf.INITIALCOROUTINECALLSTACKSIZE),
+		Stack:     make([]any, conf.COROUTINEINITIALSTACKSIZE),
 		env:       vm.env,
 		vmargs:    vm.vmargs,
 		Config:    vm.Config,
@@ -364,8 +354,12 @@ func (vm *VM) Eval(fn *parse.FnProto) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := vm.eval(vm.newEnvFrame(fn, ifn+1, vm.vmargs), true)
-	return res, err
+	f := vm.newEnvFrame(fn, ifn+1, vm.vmargs)
+	if err := vm.setTop(f.top); err != nil {
+		vm.truncate(ifn)
+		return nil, err
+	}
+	return vm.eval(f, true)
 }
 
 func (vm *VM) pushCallstack(name, filename string, li parse.LineInfo) error {
@@ -397,6 +391,7 @@ func (vm *VM) newFrame(fn *parse.FnProto, fp, pc int64, upvals []*upvalueBroker,
 	return &frame{
 		fn:           fn,
 		framePointer: fp,
+		top:          fp + fn.MaxStackSize,
 		pc:           pc,
 		xargs:        xargs,
 		upvals:       upvals,
@@ -411,7 +406,7 @@ func (vm *VM) resume(caller *VM, params []any) ([]any, error) {
 		return nil, errors.New("cannot resume dead coroutine")
 	case vm.status != threadStateSuspended:
 		return nil, errors.New("cannot resume non-suspended coroutine")
-	case caller.resumeDepth >= maxResumeDepth:
+	case caller.resumeDepth >= conf.MAXRESUMEDEPTH:
 		return nil, errors.New("C stack overflow") //nolint:staticcheck // lua error message
 	}
 
@@ -483,6 +478,7 @@ func (vm *VM) closeSuspended() error {
 func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 	if pushFrame {
 		if err := vm.pushCallstack(f.fn.Name, f.fn.Filename, f.fn.LineInfo); err != nil {
+			vm.truncate(f.framePointer - 1)
 			return nil, err
 		}
 	}
@@ -504,6 +500,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 		}
 
 		instruction := f.fn.ByteCodes[f.pc]
+		startFrame := f
 		var li parse.LineInfo
 		// guard here really only so that line traces are not required for tests
 		if f.pc < int64(len(f.fn.LineTrace)) {
@@ -604,8 +601,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			err = vm.setStack(f.framePointer+bytecode.GetA(instruction), val)
 		case bytecode.CONCAT:
 			first := f.framePointer + bytecode.GetB(instruction)
-			vm.top = f.framePointer + bytecode.GetC(instruction) + 1
-			if err = vm.concat(first); err != nil {
+			if err = vm.setTop(f.framePointer + bytecode.GetC(instruction) + 1); err != nil {
+				goto VM_ERROR
+			} else if err = vm.concat(first); err != nil {
 				goto VM_ERROR
 			}
 			err = vm.setStack(f.framePointer+bytecode.GetA(instruction), vm.Stack[first])
@@ -831,7 +829,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 				tbl.val[i+index] = vm.get(f, start+i, false)
 			}
 			tbl.trimArray()
-			vm.top = f.framePointer + itbl + 1
+			vm.truncate(f.framePointer + itbl + 1)
 		case bytecode.GETUPVAL:
 			err = vm.setStack(f.framePointer+bytecode.GetA(instruction), f.upvals[bytecode.GetB(instruction)].Get())
 		case bytecode.SETUPVAL:
@@ -929,7 +927,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			// Clamp top for fixed-arg calls so a vararg callee doesn't see stale
 			// registers. -1 is the multiret sentinel, leave top untouched then.
 			if nargs >= 0 {
-				vm.top = ifn + 1 + nargs
+				if err = vm.setTop(ifn + 1 + nargs); err != nil {
+					goto VM_ERROR
+				}
 			}
 
 			switch tfn := fnVal.(type) {
@@ -937,12 +937,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 				if bytecode.GetOp(instruction) == bytecode.TAILCALL {
 					vm.popCallstack()
 					vm.closeUpvalues(f)
-					copy(vm.Stack[f.framePointer-1:], vm.Stack[ifn:])
-					newTop := vm.top - (ifn - f.framePointer + 1)
-					for i := min(vm.top, int64(len(vm.Stack))-1); i > newTop; i-- {
-						vm.Stack[i] = nil
-					}
-					vm.top = newTop
+					n := vm.top - ifn
+					copy(vm.Stack[f.framePointer-1:], vm.Stack[ifn:vm.top])
+					vm.truncate(f.framePointer - 1 + n)
 					ifn = f.framePointer - 1
 					f = f.prev
 				}
@@ -984,7 +981,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 					goto VM_ERROR
 				}
 				vm.popCallstack()
-				vm.top = ifn
+				vm.truncate(ifn)
 				retVals = adjustResults(retVals, nret)
 				if _, err = vm.push(retVals...); err != nil {
 					goto VM_ERROR
@@ -1021,6 +1018,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			}
 			vm.cleanup(f, f.framePointer-1)
 			f = f.prev
+			vm.settle(f, f.fn.ByteCodes[f.pc])
 		case bytecode.RETURN1:
 			addr := f.framePointer + bytecode.GetA(instruction)
 			if f.prev == nil || f.finish || len(f.tbcValues) > 0 {
@@ -1034,10 +1032,15 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			}
 			returnVal := vm.Stack[addr]
 			vm.cleanup(f, f.framePointer-1)
-			_, err = vm.push(returnVal)
 			f = f.prev
+			if _, err = vm.push(returnVal); err != nil {
+				goto VM_ERROR
+			}
+			vm.settle(f, f.fn.ByteCodes[f.pc])
 		case bytecode.VARARG:
-			vm.top = f.framePointer + bytecode.GetA(instruction)
+			if err = vm.setTop(f.framePointer + bytecode.GetA(instruction)); err != nil {
+				goto VM_ERROR
+			}
 			_, err = vm.push(ensureLenNil(f.xargs, int(bytecode.GetB(instruction)-1))...)
 		case bytecode.CLOSURE:
 			cls := f.fn.FnTable[bytecode.GetBx(instruction)]
@@ -1105,6 +1108,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 		default:
 			panic(fmt.Sprintf("unhandled opcode %s. this should never happen", bytecode.ToString(instruction)))
 		}
+		if err == nil && f == startFrame && vm.top != f.top {
+			vm.settle(f, instruction)
+		}
 	VM_ERROR:
 		// centralized eval error handling for frame cleanup and everything
 		if err != nil {
@@ -1146,6 +1152,11 @@ func (vm *VM) get(f *frame, id int64, isConst bool) any {
 	}
 
 	gID := f.framePointer + id
+	if checkStack && gID >= vm.top {
+		li := f.lineInfo()
+		panic(fmt.Sprintf("read of register %d at stack index %d above top %d in %s %s:%d:%d",
+			id, gID, vm.top, f.fn.Name, f.fn.Filename, li.Line, li.Column))
+	}
 	if gID >= vm.top || gID < 0 || vm.Stack[gID] == nil {
 		return nil
 	}
@@ -1199,9 +1210,69 @@ func (vm *VM) ensureStackSize(index int64) error {
 	return nil
 }
 
+// setTop moves top to newTop, growing the stack when raising it and clearing the
+// released slots when lowering it.
+func (vm *VM) setTop(newTop int64) error {
+	if newTop <= vm.top {
+		vm.truncate(newTop)
+		return nil
+	} else if err := vm.ensureStackSize(newTop); err != nil {
+		return err
+	}
+	vm.top = newTop
+	return nil
+}
+
+// truncate lowers top to newTop and clears the released slots, keeping every slot
+// at or above top nil so the stack never holds stale values. It never raises top.
+func (vm *VM) truncate(newTop int64) {
+	if newTop < vm.top {
+		clear(vm.Stack[newTop:vm.top])
+		vm.top = newTop
+	}
+}
+
+// settle runs once instruction has completed in f. It trims the results of a CALL
+// to the count it asked for and resets top to the end of f's registers, so calls
+// made by the next instruction start above every live register. Top is left alone
+// after a CALL or VARARG with a variable result count, as the next instruction
+// reads those values up to top. The stack never shrinks and already grew to f.top
+// when f started, so raising top needs no growth.
+func (vm *VM) settle(f *frame, instruction uint32) {
+	switch bytecode.GetOp(instruction) {
+	case bytecode.CALL:
+		if bytecode.GetC(instruction) == 0 {
+			return
+		}
+		vm.truncate(f.framePointer + bytecode.GetA(instruction) + bytecode.GetC(instruction) - 1)
+	case bytecode.VARARG:
+		if bytecode.GetB(instruction) == 0 {
+			return
+		}
+	}
+	if checkStack && f.top > int64(len(vm.Stack)) {
+		panic(fmt.Sprintf("frame top %d is past the stack length %d", f.top, len(vm.Stack)))
+	}
+	vm.truncate(f.top)
+	vm.top = f.top
+}
+
+// assertCleanAbove panics when a slot from top up to end holds a value, meaning
+// something wrote above top without raising it. It only runs with luafdebug.
+func (vm *VM) assertCleanAbove(end int64) {
+	if !checkStack {
+		return
+	}
+	for i := vm.top; i < min(end, int64(len(vm.Stack))); i++ {
+		if vm.Stack[i] != nil {
+			panic(fmt.Sprintf("stack index %d above top %d holds %v", i, vm.top, vm.Stack[i]))
+		}
+	}
+}
+
 func (vm *VM) index(source, key any) (any, error) {
 	table := source
-	for range maxTagLoop {
+	for range conf.MAXTAGLOOP {
 		tbl, isTable := table.(*Table)
 		if isTable {
 			res, err := tbl.Get(key)
@@ -1235,7 +1306,7 @@ func (vm *VM) index(source, key any) (any, error) {
 }
 
 func (vm *VM) newIndex(table, key, value any) error {
-	for range maxTagLoop {
+	for range conf.MAXTAGLOOP {
 		tbl, isTbl := table.(*Table)
 		if isTbl {
 			res, err := tbl.Get(key)
@@ -1292,14 +1363,15 @@ func (vm *VM) callFrame(fn any, params []any) (*frame, error) {
 		} else if _, err := vm.push(params...); err != nil {
 			return nil, err
 		}
-		return &frame{framePointer: ifn + 1, fn: goCallTrampoline}, nil
+		return &frame{framePointer: ifn + 1, top: ifn + 1 + goCallTrampoline.MaxStackSize, fn: goCallTrampoline}, nil
 	}
 }
 
 // goCallTrampoline is the function used to run a call of a non lua value made from
 // Go as a frame of eval. It is never modified so all calls share it.
 var goCallTrampoline = &parse.FnProto{
-	Filename: coreCallstackFilename,
+	Filename:     coreCallstackFilename,
+	MaxStackSize: 1,
 	ByteCodes: []uint32{
 		bytecode.IABC(bytecode.CALL, 0, 0, 0, false),
 		bytecode.IAB(bytecode.RETURN, 0, 0),
@@ -1307,11 +1379,17 @@ var goCallTrampoline = &parse.FnProto{
 }
 
 func (vm *VM) call(fn any, params []any) ([]any, error) {
+	top := vm.top
 	frame, err := vm.callFrame(fn, params)
 	if err != nil {
+		vm.truncate(top)
 		return nil, err
 	}
-	return vm.eval(frame, true)
+	res, err := vm.eval(frame, true)
+	if checkStack && !vm.yielding && vm.top != top {
+		panic(fmt.Sprintf("call left top at %d instead of %d", vm.top, top))
+	}
+	return res, err
 }
 
 // closureFrame creates the frame for calling cls, whose arguments are on the stack
@@ -1323,22 +1401,22 @@ func (vm *VM) closureFrame(prev *frame, cls *Closure, ifn int64) (*frame, error)
 	if framePointer+arity < vm.top {
 		xargs = make([]any, vm.top-framePointer-arity)
 		copy(xargs, vm.Stack[framePointer+arity:vm.top])
+		vm.truncate(framePointer + arity)
 	}
 	if cls.val.HasNamedVararg {
 		if err := vm.setStack(framePointer+arity, NewTable(xargs, nil)); err != nil {
 			return nil, err
 		}
-		arity++
 	}
-	for i := vm.top - framePointer; i < arity; i++ {
-		if err := vm.setStack(framePointer+i, nil); err != nil {
-			return nil, err
-		}
+	top := framePointer + cls.val.MaxStackSize
+	if err := vm.setTop(top); err != nil {
+		return nil, err
 	}
 	return &frame{
 		prev:         prev,
 		fn:           cls.val,
 		framePointer: framePointer,
+		top:          top,
 		xargs:        xargs,
 		upvals:       cls.upvalues,
 		openBrokers:  []*upvalueBroker{},
@@ -1375,8 +1453,11 @@ func (vm *VM) ret(f *frame, addr, nret int64) (*frame, []any, error) {
 		}
 		return vm.finishOp(f.prev, retVals)
 	default:
-		_, err := vm.push(retVals...)
-		return f.prev, nil, err
+		if _, err := vm.push(retVals...); err != nil {
+			return f.prev, nil, err
+		}
+		vm.settle(f.prev, f.prev.fn.ByteCodes[f.prev.pc])
+		return f.prev, nil, nil
 	}
 }
 
@@ -1395,26 +1476,28 @@ func (vm *VM) finishOp(f *frame, vals []any) (*frame, []any, error) {
 	if len(vals) > 0 {
 		first = vals[0]
 	}
+	var err error
 	switch op := bytecode.GetOp(instruction); op {
 	case bytecode.RETURN, bytecode.RETURN0, bytecode.RETURN1, bytecode.CLOSE:
 		f.pc-- // a __close yielded, run the instruction again to close the rest
 		return f, nil, nil
 	case bytecode.CALL, bytecode.TAILCALL:
 		vm.popCallstack()
-		vm.top = dst
-		if op == bytecode.CALL {
-			_, err := vm.push(adjustResults(vals, bytecode.GetC(instruction)-1)...)
-			return f, nil, err
-		} else if _, err := vm.push(vals...); err != nil {
+		if err := vm.setTop(dst); err != nil {
 			return f, nil, err
 		}
-		return vm.ret(f, dst, int64(len(vals)))
+		if op == bytecode.TAILCALL {
+			if _, err := vm.push(vals...); err != nil {
+				return f, nil, err
+			}
+			return vm.ret(f, dst, int64(len(vals)))
+		}
+		_, err = vm.push(adjustResults(vals, bytecode.GetC(instruction)-1)...)
 	case bytecode.EQ, bytecode.EQI, bytecode.EQK, bytecode.LT, bytecode.LE,
 		bytecode.LTI, bytecode.LEI, bytecode.GTI, bytecode.GEI:
 		if toBool(first) != (bytecode.GetA(instruction) != 0) {
 			f.pc++
 		}
-		return f, nil, nil
 	case bytecode.CONCAT:
 		start := f.framePointer + bytecode.GetB(instruction)
 		top := vm.top // restored to its value when __concat was called
@@ -1422,26 +1505,30 @@ func (vm *VM) finishOp(f *frame, vals []any) (*frame, []any, error) {
 			return f, nil, fmt.Errorf("invalid concat state after yield: top %d outside operands", top)
 		}
 		vm.Stack[top-2] = first
-		vm.top = top - 1
+		vm.truncate(top - 1)
 		if err := vm.concat(start); err != nil {
 			if vm.yielding {
 				vm.linkYieldedFrames(f)
 			}
 			return f, nil, err
 		}
-		return f, nil, vm.setStack(dst, vm.Stack[start])
+		err = vm.setStack(dst, vm.Stack[start])
 	case bytecode.TFORCALL:
-		return f, nil, vm.setForValues(f, instruction, vals)
+		err = vm.setForValues(f, instruction, vals)
 	case bytecode.SETTABLE, bytecode.SETI, bytecode.SETFIELD, bytecode.SETTABUP:
-		return f, nil, nil
 	case bytecode.GETTABLE, bytecode.GETI, bytecode.GETFIELD, bytecode.GETTABUP, bytecode.SELF, bytecode.LEN:
-		return f, nil, vm.setStack(dst, first)
+		err = vm.setStack(dst, first)
 	default:
-		if _, isArith := bytecodeToMetaMethod[op]; isArith {
-			return f, nil, vm.setStack(dst, first)
+		if _, isArith := bytecodeToMetaMethod[op]; !isArith {
+			return f, nil, fmt.Errorf("cannot resume yield inside %s", op.ToString())
 		}
-		return f, nil, fmt.Errorf("cannot resume yield inside %s", op.ToString())
+		err = vm.setStack(dst, first)
 	}
+	if err != nil {
+		return f, nil, err
+	}
+	vm.settle(f, instruction)
+	return f, nil, nil
 }
 
 // linkYieldedFrames attaches the frames of a call that yielded inside a metamethod,
@@ -1478,7 +1565,7 @@ func (vm *VM) concat(first int64) error {
 				sb.WriteString(ToString(val))
 			}
 			vm.Stack[top-n] = sb.String()
-			vm.top = top - n + 1
+			vm.truncate(top - n + 1)
 			continue
 		}
 		didDelegate, res, err := vm.delegateMetamethodBinop(parse.MetaConcat, lhs, rhs)
@@ -1496,7 +1583,7 @@ func (vm *VM) concat(first int64) error {
 			val = res[0]
 		}
 		vm.Stack[top-2] = val
-		vm.top = top - 1
+		vm.truncate(top - 1)
 	}
 	return nil
 }
@@ -1618,10 +1705,7 @@ func (vm *VM) cleanShutdown(f *frame) {
 		vm.cleanup(f, f.framePointer-1)
 		f = f.prev
 	}
-	for i := range vm.Stack[:vm.top] {
-		vm.Stack[i] = nil
-	}
-	vm.top = 0
+	vm.truncate(0)
 	_ = vm.Close()
 }
 
@@ -1681,12 +1765,8 @@ func (vm *VM) closeTBC(f *frame, from int64, err error) error {
 func (vm *VM) cleanup(f *frame, newTop int64) {
 	vm.popCallstack()
 	vm.closeUpvalues(f)
-
-	for i := min(vm.top, int64(len(vm.Stack))-1); i >= newTop; i-- {
-		vm.Stack[i] = nil
-	}
-
-	vm.top = newTop
+	vm.assertCleanAbove(f.top)
+	vm.truncate(newTop)
 }
 
 func (vm *VM) closeRange(f *frame, newTop int64) {
@@ -1696,7 +1776,7 @@ func (vm *VM) closeRange(f *frame, newTop int64) {
 			f.openBrokers = append(f.openBrokers[:j], f.openBrokers[j+1:]...) // remove broker
 		}
 	}
-	vm.top = f.framePointer + newTop
+	vm.truncate(f.framePointer + newTop)
 }
 
 func ensureLenNil(values []any, want int) []any {

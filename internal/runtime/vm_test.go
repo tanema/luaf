@@ -969,10 +969,10 @@ func TestVM_Eval(t *testing.T) {
 			},
 			fntbl: []*parse.FnProto{{
 				ByteCodes: []uint32{
-					bytecode.IAsBx(bytecode.LOADI, 0, 42),
-					bytecode.IABx(bytecode.CLOSURE, 1, 0),
-					bytecode.IAB(bytecode.CLOSE, 0, 0),
-					bytecode.IAB(bytecode.RETURN, 1, 2),
+					bytecode.IAsBx(bytecode.LOADI, 1, 42),
+					bytecode.IABx(bytecode.CLOSURE, 0, 0),
+					bytecode.IAB(bytecode.CLOSE, 1, 0),
+					bytecode.IAB(bytecode.RETURN, 0, 2),
 				},
 				FnTable: []*parse.FnProto{{
 					ByteCodes: []uint32{
@@ -981,7 +981,7 @@ func TestVM_Eval(t *testing.T) {
 						bytecode.IAB(bytecode.GETUPVAL, 0, 0),
 						bytecode.IAB(bytecode.RETURN, 0, 2),
 					},
-					UpIndexes: []parse.Upindex{{Name: "a", FromStack: true, Index: 0}},
+					UpIndexes: []parse.Upindex{{Name: "a", FromStack: true, Index: 1}},
 				}},
 			}},
 			result: []any{int64(32)},
@@ -1017,11 +1017,11 @@ func TestVM_Eval(t *testing.T) {
 
 			vm, err := New(context.Background(), conf.New())
 			require.NoError(t, err)
-			value, err := vm.Eval(&parse.FnProto{
+			value, err := vm.Eval(withStackSize(&parse.FnProto{
 				Constants: tc.constants,
 				ByteCodes: tc.code,
 				FnTable:   tc.fntbl,
-			})
+			}))
 			if tc.err == nil {
 				require.NoError(t, err)
 				assert.Equal(t, tc.result, value, "result value not equal")
@@ -1031,6 +1031,129 @@ func TestVM_Eval(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVM_StackIsCleanAfterRun(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		desc string
+		src  string
+	}{
+		{desc: "arithmetic metamethod", src: `
+			local t = setmetatable({}, {__add = function(a, b) return 10 end, __unm = function() return -1 end})
+			local x = t + 1
+			assert(x == 10 and -t == -1)`},
+		{desc: "index and newindex metamethods", src: `
+			local log = {}
+			local t = setmetatable({}, {
+				__index = function(_, k) return k .. "!" end,
+				__newindex = function(_, k, v) log[#log + 1] = k end,
+			})
+			t.a = 1
+			assert(t.b == "b!" and log[1] == "a")`},
+		{desc: "comparison and length metamethods", src: `
+			local mt = {__eq = function() return true end, __lt = function() return true end, __len = function() return 7 end}
+			local a, b = setmetatable({}, mt), setmetatable({}, mt)
+			assert(a == b and a < b and #a == 7)`},
+		{desc: "concat with metamethod", src: `
+			local t = setmetatable({}, {__concat = function(a, b) return "meta" end})
+			assert(("a" .. 1 .. "b" .. 2.5) == "a1b2.5")
+			assert(("x" .. t) == "meta")`},
+		{desc: "call metamethod", src: `
+			local t = setmetatable({}, {__call = function(self, a, b) return a + b end})
+			assert(t(1, 2) == 3)`},
+		{desc: "table constructor", src: `
+			local function f() local t = {1, 2, 3, 4, 5} return t end
+			assert(#f() == 5)`},
+		{desc: "fewer results than requested", src: `
+			local function one() return 1 end
+			local function fill() local a, b, c, d = 9, 9, 9, 9 return a end
+			fill()
+			local x, y, z = one()
+			assert(x == 1 and y == nil and z == nil)`},
+		{desc: "more results than requested", src: `
+			local function three() return 1, 2, 3 end
+			local a = three()
+			local t = {three()}
+			assert(a == 1 and #t == 3)`},
+		{desc: "varargs", src: `
+			local function v(...) return select('#', ...), ... end
+			local n, a, b = v(1, nil, 3)
+			assert(n == 3 and a == 1 and b == nil)`},
+		{desc: "tail calls", src: `
+			local function loop(n) if n == 0 then return "done" end return loop(n - 1) end
+			assert(loop(1000) == "done")`},
+		{desc: "generic for", src: `
+			local sum = 0
+			for _, v in ipairs({1, 2, 3}) do sum = sum + v end
+			for _, v in pairs({a = 1}) do sum = sum + v end
+			assert(sum == 7)`},
+		{desc: "errors unwind frames", src: `
+			local ok = pcall(function() local a, b, c = {}, {}, {} error("x") end)
+			local ok2, msg = xpcall(function() return nil + 1 end, function(m) return "handled" end)
+			assert(not ok and not ok2 and msg == "handled")`},
+		{desc: "error inside metamethod", src: `
+			local t = setmetatable({}, {__add = function() error("boom") end})
+			assert(not pcall(function() return t + 1 end))`},
+		{desc: "to be closed variables", src: `
+			local closed = false
+			do local c <close> = setmetatable({}, {__close = function() closed = true end}) end
+			assert(closed)`},
+		{desc: "coroutines", src: `
+			local co = coroutine.wrap(function(a) local b = coroutine.yield(a + 1) return b * 2 end)
+			assert(co(1) == 2 and co(5) == 10)`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			vm, err := New(context.Background(), conf.New())
+			require.NoError(t, err)
+			require.NoError(t, vm.Run("test", tc.src))
+			assert.Equal(t, int64(0), vm.top)
+			for i, val := range vm.Stack {
+				assert.Nil(t, val, "stack index %d was not cleared", i)
+			}
+		})
+	}
+}
+
+func TestVM_setTop(t *testing.T) {
+	t.Parallel()
+
+	t.Run("raising grows the stack and keeps values", func(t *testing.T) {
+		t.Parallel()
+		vm := &VM{Stack: []any{"a", nil}, top: 1}
+		require.NoError(t, vm.setTop(10))
+		assert.Equal(t, int64(10), vm.top)
+		assert.Greater(t, len(vm.Stack), 10)
+		assert.Equal(t, "a", vm.Stack[0])
+	})
+
+	t.Run("lowering clears the slots above top", func(t *testing.T) {
+		t.Parallel()
+		vm := &VM{Stack: []any{"a", "b", "c", nil}, top: 3}
+		require.NoError(t, vm.setTop(1))
+		assert.Equal(t, int64(1), vm.top)
+		assert.Equal(t, []any{"a", nil, nil, nil}, vm.Stack)
+	})
+
+	t.Run("truncate does nothing above top", func(t *testing.T) {
+		t.Parallel()
+		vm := &VM{Stack: []any{"a", nil, nil}, top: 1}
+		vm.truncate(2)
+		assert.Equal(t, int64(1), vm.top)
+		assert.Equal(t, []any{"a", nil, nil}, vm.Stack)
+	})
+}
+
+func withStackSize(fn *parse.FnProto) *parse.FnProto {
+	fn.MaxStackSize = max(bytecode.StackSize(fn.ByteCodes), fn.Arity)
+	for _, nested := range fn.FnTable {
+		withStackSize(nested)
+	}
+	return fn
 }
 
 func TestVM_call(t *testing.T) {
@@ -1058,7 +1181,7 @@ func TestVM_call(t *testing.T) {
 		t.Parallel()
 
 		fn := &Closure{
-			val: &parse.FnProto{
+			val: withStackSize(&parse.FnProto{
 				Constants: []any{float64(32), float64(112), "Don't touch me"},
 				ByteCodes: []uint32{
 					bytecode.IAsBx(bytecode.LOADI, 0, 1274),
@@ -1075,7 +1198,7 @@ func TestVM_call(t *testing.T) {
 					bytecode.IABC(bytecode.ADD, 3, 3, 4, false),
 					bytecode.IAB(bytecode.RETURN, 0, 0),
 				},
-			},
+			}),
 		}
 
 		vm, err := New(context.Background(), conf.New())

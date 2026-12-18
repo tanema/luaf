@@ -123,7 +123,8 @@ type (
 		typeDefs map[string]types.Definition
 
 		LineInfo
-		Arity int64 // parameter count
+		Arity        int64 // parameter count
+		MaxStackSize int64
 		// parsing only data
 		stackPointer uint8 // stack pointer
 	}
@@ -461,6 +462,12 @@ func (fn *FnProto) finalize(p *Parser) error {
 		}
 	}
 
+	params := fn.Arity
+	if fn.HasNamedVararg {
+		params++
+	}
+	fn.MaxStackSize = max(bytecode.StackSize(fn.ByteCodes), params)
+
 	return fn.checkGotos(p)
 }
 
@@ -611,6 +618,8 @@ func dumpFn(buf *[]byte, end binary.ByteOrder, fn *FnProto, strs map[string]int6
 	return anyerr([]error{
 		dump(buf, end, fn.Line),
 		dump(buf, end, fn.Arity),
+		dump(buf, end, fn.MaxStackSize),
+		dump(buf, end, fn.HasNamedVararg),
 		dumpByteCodes(buf, end, fn),
 		dumpConstants(buf, end, fn, strs),
 		dumpUpvals(buf, end, fn),
@@ -622,6 +631,8 @@ func undumpFn(buf io.Reader, end binary.ByteOrder, fn *FnProto, strs *[]string) 
 	return anyerr([]error{
 		undump(buf, end, &fn.Line),
 		undump(buf, end, &fn.Arity),
+		undump(buf, end, &fn.MaxStackSize),
+		undump(buf, end, &fn.HasNamedVararg),
 		undumpByteCodes(buf, end, fn),
 		undumpConstants(buf, end, fn, strs),
 		undumpUpvals(buf, end, fn),

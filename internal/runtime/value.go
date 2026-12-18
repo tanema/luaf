@@ -28,17 +28,6 @@ type (
 	}
 )
 
-const (
-	typeNameNil      = "nil"
-	typeNameNumber   = "number"
-	typeNameString   = "string"
-	typeNameBoolean  = "boolean"
-	typeNameTable    = "table"
-	typeNameFunction = "function"
-	typeNameUserdata = "userdata"
-	typeNameThread   = "thread"
-)
-
 func (fn *GoFunc) String() string {
 	return fmt.Sprintf("function:[%s()]", fn.name)
 }
@@ -361,21 +350,21 @@ func nameOfType(val any) string {
 func typeName(in any) string {
 	switch in.(type) {
 	case int64, float64:
-		return typeNameNumber
+		return string(typeNameNumber)
 	case bool:
-		return typeNameBoolean
+		return string(typeNameBoolean)
 	case *Closure, *GoFunc:
-		return typeNameFunction
+		return string(typeNameFunction)
 	case *Table:
-		return typeNameTable
+		return string(typeNameTable)
 	case *VM:
-		return typeNameThread
+		return string(typeNameThread)
 	case string:
-		return typeNameString
+		return string(typeNameString)
 	case nil:
-		return typeNameNil
+		return string(typeNameNil)
 	default:
-		return typeNameUserdata
+		return string(typeNameUserdata)
 	}
 }
 

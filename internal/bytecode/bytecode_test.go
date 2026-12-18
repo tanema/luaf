@@ -24,6 +24,40 @@ func TestAllCodesCovered(t *testing.T) {
 	assert.Equal(t, opcodeToString, cmpMap)
 }
 
+func TestStackSize(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		desc  string
+		codes []uint32
+		size  int64
+	}{
+		{desc: "no instructions", codes: nil, size: 0},
+		{desc: "single register", codes: []uint32{IAsBx(LOADI, 3, 1)}, size: 4},
+		{desc: "highest register wins", codes: []uint32{IAsBx(LOADI, 5, 1), IAB(MOVE, 2, 5)}, size: 6},
+		{desc: "LOADNIL range", codes: []uint32{IABx(LOADNIL, 2, 3)}, size: 6},
+		{desc: "CALL arguments", codes: []uint32{IABC(CALL, 1, 4, 1, false)}, size: 5},
+		{desc: "CALL results", codes: []uint32{IABC(CALL, 1, 1, 5, false)}, size: 5},
+		{desc: "CALL open arguments and results", codes: []uint32{IABC(CALL, 2, 0, 0, false)}, size: 3},
+		{desc: "TAILCALL arguments", codes: []uint32{IABC(TAILCALL, 0, 3, 0, false)}, size: 3},
+		{desc: "SELF writes two registers", codes: []uint32{IABC(SELF, 2, 0, 0, true)}, size: 4},
+		{desc: "VARARG results", codes: []uint32{IAB(VARARG, 1, 4)}, size: 4},
+		{desc: "VARARG open results", codes: []uint32{IAB(VARARG, 1, 0)}, size: 2},
+		{desc: "numeric for", codes: []uint32{IABx(FORPREP, 1, 0), IABx(FORLOOP, 1, 0)}, size: 5},
+		{desc: "generic for variables", codes: []uint32{IAsBx(TFORCALL, 0, 2)}, size: 6},
+		{desc: "A is not a register", codes: []uint32{
+			Jump(100), IABC(SETTABUP, 9, 0, 0, false), IABC(EQ, 1, 0, 0, false), ExArg(200),
+		}, size: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.size, StackSize(tc.codes))
+		})
+	}
+}
+
 func TestBytecodeABC(t *testing.T) {
 	t.Parallel()
 	t.Run("iAB", func(t *testing.T) {

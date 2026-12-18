@@ -91,4 +91,14 @@ describe("named vararg", function()
 		end
 		assert.Eq(2, f(1, 2)())
 	end)
+
+	it("survives string.dump and load", function()
+		local f = load(string.dump(function(a, ...rest)
+			return a, #rest, rest[2]
+		end))
+		local a, n, second = f(1, "x", "y")
+		assert.Eq(1, a)
+		assert.Eq(2, n)
+		assert.Eq("y", second)
+	end)
 end)

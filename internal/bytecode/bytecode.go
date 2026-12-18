@@ -280,6 +280,39 @@ func IsReturn(bc uint32) bool {
 	return op == RETURN || op == RETURN1 || op == RETURN0
 }
 
+// StackSize returns how many registers the instructions use.
+func StackSize(codes []uint32) int64 {
+	var size int64
+	for _, code := range codes {
+		size = max(size, highestRegister(code)+1)
+	}
+	return size
+}
+
+func highestRegister(code uint32) int64 {
+	a := GetA(code)
+	switch GetOp(code) {
+	case JMP, EXARG, SETTABUP, EQ, EQK, EQI, LT, LE, LTI, LEI, GTI, GEI, MMBIN, MMBINI, MMBINK:
+		return -1
+	case LOADNIL:
+		return a + GetBx(code)
+	case SELF:
+		return a + 1
+	case CALL:
+		return max(a, a+GetB(code)-1, a+GetC(code)-2)
+	case TAILCALL:
+		return max(a, a+GetB(code)-1)
+	case VARARG:
+		return max(a, a+GetB(code)-2)
+	case FORPREP, FORLOOP, TFORLOOP:
+		return a + 3
+	case TFORCALL:
+		return a + 3 + GetsBx(code)
+	default:
+		return a
+	}
+}
+
 func opKind(op Op) Type {
 	switch op {
 	case MOVE, LOADTRUE, LOADFALSE, LFALSESKIP, GETUPVAL, GETTABUP,

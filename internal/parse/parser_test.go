@@ -1084,6 +1084,69 @@ func TestNamedVarargParams(t *testing.T) {
 	}
 }
 
+func TestMaxStackSize(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		input    string
+		mainSize int64
+		fnSize   int64
+	}{
+		{input: `local a, b, c = 1, 2, 3`, mainSize: 3},
+		{input: `local t = {1, 2, 3}`, mainSize: 4},
+		{input: `local function f(a, b, c) end`, mainSize: 1, fnSize: 3},
+		{input: `local function f(a, ...rest) end`, mainSize: 1, fnSize: 2},
+		{input: `local function f(...rest) end`, mainSize: 1, fnSize: 1},
+		{input: `local f = |a, ...rest| -> rest`, mainSize: 1, fnSize: 3},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			t.Parallel()
+			fn, err := Parse("test", strings.NewReader(tc.input), ModeText, conf.New())
+			require.NoError(t, err)
+			assert.Equal(t, tc.mainSize, fn.MaxStackSize)
+			if tc.fnSize > 0 {
+				require.Len(t, fn.FnTable, 1)
+				assert.Equal(t, tc.fnSize, fn.FnTable[0].MaxStackSize)
+			}
+		})
+	}
+}
+
+func TestMaxStackSizeSurvivesDump(t *testing.T) {
+	t.Parallel()
+
+	src := `local function f(a, b) local c, d, e = a, b, a + b return c, d, e end return f(1, 2)`
+	fn, err := Parse("test", strings.NewReader(src), ModeText, conf.New())
+	require.NoError(t, err)
+	data, err := fn.Dump(false)
+	require.NoError(t, err)
+	loaded, err := UndumpFnProto(bytes.NewReader(data))
+	require.NoError(t, err)
+
+	assert.Equal(t, fn.MaxStackSize, loaded.MaxStackSize)
+	require.Len(t, loaded.FnTable, 1)
+	assert.Equal(t, fn.FnTable[0].MaxStackSize, loaded.FnTable[0].MaxStackSize)
+	assert.Positive(t, loaded.FnTable[0].MaxStackSize)
+}
+
+func TestNamedVarargSurvivesDump(t *testing.T) {
+	t.Parallel()
+
+	src := `local function a(x, ...rest) end local function b(...) end`
+	fn, err := Parse("test", strings.NewReader(src), ModeText, conf.New())
+	require.NoError(t, err)
+	data, err := fn.Dump(false)
+	require.NoError(t, err)
+	loaded, err := UndumpFnProto(bytes.NewReader(data))
+	require.NoError(t, err)
+
+	require.Len(t, loaded.FnTable, 2)
+	assert.True(t, loaded.FnTable[0].HasNamedVararg)
+	assert.False(t, loaded.FnTable[1].HasNamedVararg)
+}
+
 func TestNamedVarargMustBeLast(t *testing.T) {
 	t.Parallel()
 

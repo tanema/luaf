@@ -2464,6 +2464,8 @@ func (p *Parser) shortFuncStat(fn *FnProto) (expression, error) {
 		}
 		if err := p.returnExprs(newFn, stabby, []expression{expr}, sp0); err != nil {
 			return nil, err
+		} else if err := newFn.finalize(p); err != nil {
+			return nil, err
 		}
 	}
 
