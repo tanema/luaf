@@ -19,14 +19,14 @@
         - [ ] MMBINI   A sB C k   call C metamethod over R[A] and sB
         - [ ] MMBINK   A B C k    call C metamethod over R[A] and K[B]
 - [ ] Runtime Performance (measure with `make bench`)
-    - [ ] Reuse call frames. Every lua call heap allocates a `frame` (~150B), which is nearly all
+    - [x] Reuse call frames. Every lua call heap allocates a `frame` (~150B), which is nearly all
           allocations in call heavy code. A per VM free list released in `ret`/`unwind` would remove
           it; frames linked to a suspended coroutine must only be released once they return.
     - [ ] Avoid boxing numbers. Storing an `int64` above 255 or any `float64` in `any` allocates
           (`convT64`), so arithmetic results allocate. Pre-boxing a wider range of small ints is a
           cheap partial fix, a tagged value struct is the full fix but touches most of the runtime.
           - This refactor may be an opportunity to figure out how to parse the huge numbers as well.
-    - [ ] Table storage. The map part is a Go map plus `keyCache`/`keyIndex` for `next`, so small
+    - [x] Table storage. The map part is a Go map plus `keyCache`/`keyIndex` for `next`, so small
           record tables like `{x = 1, y = 2}` are allocation heavy and each hashed key is stored
           twice. A Lua style node array would give ordered traversal without the extra index.
 - [ ] Lua Compatibility

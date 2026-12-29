@@ -240,7 +240,7 @@ func decodeTableIntoMap(tbl *Table, out reflect.Value, visiting map[*Table]bool)
 			return err
 		}
 	}
-	for lkey, lval := range tbl.hashtable {
+	for lkey, lval := range tbl.hashed() {
 		if err := set(lkey, lval); err != nil {
 			return err
 		}
@@ -260,7 +260,7 @@ func toGoValue(val any, visiting map[*Table]bool) (any, error) {
 	visiting[tbl] = true
 	defer delete(visiting, tbl)
 
-	if len(tbl.hashtable) == 0 {
+	if tbl.hashLen() == 0 {
 		out := make([]any, len(tbl.val))
 		for i, lval := range tbl.val {
 			goVal, err := toGoValue(lval, visiting)
@@ -272,7 +272,7 @@ func toGoValue(val any, visiting map[*Table]bool) (any, error) {
 		return out, nil
 	}
 
-	out := make(map[any]any, len(tbl.val)+len(tbl.hashtable))
+	out := make(map[any]any, len(tbl.val)+tbl.hashLen())
 	for i, lval := range tbl.val {
 		if lval == nil {
 			continue
@@ -283,7 +283,7 @@ func toGoValue(val any, visiting map[*Table]bool) (any, error) {
 		}
 		out[int64(i+1)] = goVal
 	}
-	for lkey, lval := range tbl.hashtable {
+	for lkey, lval := range tbl.hashed() {
 		goVal, err := toGoValue(lval, visiting)
 		if err != nil {
 			return nil, fmt.Errorf("[%v]: %w", lkey, err)

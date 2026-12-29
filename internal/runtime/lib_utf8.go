@@ -1,15 +1,13 @@
 package runtime
 
 func createUtf8Lib() *Table {
-	return &Table{
-		hashtable: map[any]any{
-			"char":        Fn("utf8.char", stdStringChar),
-			"charpattern": charPattern,
-			"codepoint":   Fn("utf8.codepoint", stdStringByte),
-			"len":         Fn("utf8.len", stdStringLen),
-			"codes":       Fn("utf8.codes", stdUtf8Codes),
-		},
-	}
+	return NewTable(nil, map[any]any{
+		"char":        Fn("utf8.char", stdStringChar),
+		"charpattern": charPattern,
+		"codepoint":   Fn("utf8.codepoint", stdStringByte),
+		"len":         Fn("utf8.len", stdStringLen),
+		"codes":       Fn("utf8.codes", stdUtf8Codes),
+	})
 }
 
 func stdCodesNext(_ *VM, args []any) ([]any, error) {

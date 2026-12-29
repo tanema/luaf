@@ -9,26 +9,24 @@ import (
 )
 
 func createDebugLib() *Table {
-	return &Table{
-		hashtable: map[any]any{
-			// debug is defined in builtin
-			"traceback":    Fn("debug.traceback", stdDebugTraceback),
-			"getinfo":      Fn("debug.getinfo", stdDebugGetInfo),
-			"getmetatable": Fn("getmetatable", stdDebugGetMetatable),
-			"setmetatable": Fn("setmetatable", stdDebugSetMetatable),
-			"getlocal":     Fn("debug.getlocal", unsupportedFeature("debug.getlocal")),
-			"setlocal":     Fn("debug.setlocal", unsupportedFeature("debug.setlocal")),
-			"getupvalue":   Fn("debug.getupvalue", unsupportedFeature("debug.getupvalue")),
-			"setupvalue":   Fn("debug.setupvalue", unsupportedFeature("debug.setupvalue")),
-			"upvalueid":    Fn("debug.upvalueid", unsupportedFeature("debug.upvalueid")),
-			"upvaluejoin":  Fn("debug.upvaluejoin", unsupportedFeature("debug.upvaluejoin")),
-			"gethook":      Fn("debug.gethook", unsupportedFeature("hooks")),
-			"sethook":      Fn("debug.sethook", unsupportedFeature("hooks")),
-			"getregistry":  Fn("debug.getregistry", unsupportedFeature("registry")),
-			"getuservalue": Fn("debug.getuservalue", unsupportedFeature("userdata")),
-			"setuservalue": Fn("debug.setuservalue", unsupportedFeature("userdata")),
-		},
-	}
+	return NewTable(nil, map[any]any{
+		// debug is defined in builtin
+		"traceback":    Fn("debug.traceback", stdDebugTraceback),
+		"getinfo":      Fn("debug.getinfo", stdDebugGetInfo),
+		"getmetatable": Fn("getmetatable", stdDebugGetMetatable),
+		"setmetatable": Fn("setmetatable", stdDebugSetMetatable),
+		"getlocal":     Fn("debug.getlocal", unsupportedFeature("debug.getlocal")),
+		"setlocal":     Fn("debug.setlocal", unsupportedFeature("debug.setlocal")),
+		"getupvalue":   Fn("debug.getupvalue", unsupportedFeature("debug.getupvalue")),
+		"setupvalue":   Fn("debug.setupvalue", unsupportedFeature("debug.setupvalue")),
+		"upvalueid":    Fn("debug.upvalueid", unsupportedFeature("debug.upvalueid")),
+		"upvaluejoin":  Fn("debug.upvaluejoin", unsupportedFeature("debug.upvaluejoin")),
+		"gethook":      Fn("debug.gethook", unsupportedFeature("hooks")),
+		"sethook":      Fn("debug.sethook", unsupportedFeature("hooks")),
+		"getregistry":  Fn("debug.getregistry", unsupportedFeature("registry")),
+		"getuservalue": Fn("debug.getuservalue", unsupportedFeature("userdata")),
+		"setuservalue": Fn("debug.setuservalue", unsupportedFeature("userdata")),
+	})
 }
 
 // stdDebugTraceback implements debug.traceback([thread,] [message [, level]]). Like
@@ -100,7 +98,7 @@ func stdDebugSetMetatable(_ *VM, args []any) ([]any, error) {
 	if err := assertArguments(args, "setmetatable", "table", "~table"); err != nil {
 		return []any{nil}, err
 	}
-	if mt := getMetatable(args[0]); mt != nil && mt.hashtable[string(parse.MetaMeta)] != nil {
+	if mt := getMetatable(args[0]); mt != nil && mt.rawGetStr(string(parse.MetaMeta)) != nil {
 		return []any{nil}, errors.New("cannot set a metatable on a table with the __metatable metamethod defined")
 	}
 	table := args[0].(*Table)
@@ -116,8 +114,8 @@ func stdDebugGetMetatable(_ *VM, args []any) ([]any, error) {
 		return []any{nil}, err
 	}
 	metatable := getMetatable(args[0])
-	if metatable != nil && metatable.hashtable[string(parse.MetaMeta)] != nil {
-		return []any{metatable.hashtable[string(parse.MetaMeta)]}, nil
+	if metatable != nil && metatable.rawGetStr(string(parse.MetaMeta)) != nil {
+		return []any{metatable.rawGetStr(string(parse.MetaMeta))}, nil
 	} else if metatable == nil {
 		return []any{nil}, nil
 	}

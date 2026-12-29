@@ -27,49 +27,43 @@ var fileMetatable *Table
 const maxLinesFormats = 250
 
 func createIOLib() *Table {
-	fileMetatable = &Table{
-		hashtable: map[any]any{
-			string(parse.MetaName):     "FILE*",
-			string(parse.MetaToString): Fn("file:__tostring", stdIOFileString),
-			string(parse.MetaClose):    Fn("file:__close", stdIOFileGC),
-			string(parse.MetaGC):       Fn("file:__gc", stdIOFileGC),
-			string(parse.MetaIndex): &Table{
-				hashtable: map[any]any{
-					"close":   Fn("file:close", stdIOFileClose),
-					"flush":   Fn("file:flush", stdIOFileFlush),
-					opRead:    Fn("file:read", stdIOFileRead),
-					opWrite:   Fn("file:write", stdIOFileWrite),
-					"lines":   Fn("file:lines", stdIOFileLines),
-					"seek":    Fn("file:seek", stdIOFileSeek),
-					"setvbuf": Fn("file:setvbuf", stdIOFileSetvbuf),
-				},
-			},
-		},
-	}
+	fileMetatable = NewTable(nil, map[any]any{
+		string(parse.MetaName):     "FILE*",
+		string(parse.MetaToString): Fn("file:__tostring", stdIOFileString),
+		string(parse.MetaClose):    Fn("file:__close", stdIOFileGC),
+		string(parse.MetaGC):       Fn("file:__gc", stdIOFileGC),
+		string(parse.MetaIndex): NewTable(nil, map[any]any{
+			"close":   Fn("file:close", stdIOFileClose),
+			"flush":   Fn("file:flush", stdIOFileFlush),
+			opRead:    Fn("file:read", stdIOFileRead),
+			opWrite:   Fn("file:write", stdIOFileWrite),
+			"lines":   Fn("file:lines", stdIOFileLines),
+			"seek":    Fn("file:seek", stdIOFileSeek),
+			"setvbuf": Fn("file:setvbuf", stdIOFileSetvbuf),
+		}),
+	})
 
-	return &Table{
-		hashtable: map[any]any{
-			"stderr":   Stderr,
-			"stdin":    Stdin,
-			"stdout":   Stdout,
-			"input":    Fn("io.input", stdIOInput),
-			"output":   Fn("io.output", stdIOOutput),
-			"stat":     Fn("io.stat", stdIOStat),
-			"touch":    Fn("io.touch", stdIOTouch),
-			"dir":      Fn("io.dir", stdIODir), //nolint:goconst
-			"walk":     Fn("io.walk", stdIOWalk),
-			"open":     Fn("io.open", stdIOOpen),
-			"close":    Fn("io.close", stdIOClose),
-			"flush":    Fn("io.flush", stdIOFlush),
-			"tmpfile":  Fn("io.tmpfile", stdIOTmpfile),
-			"type":     Fn("io.type", stdIOType),
-			opRead:     Fn("io.read", stdIORead),
-			"readline": Fn("io.readline", stdIOReadline),
-			opWrite:    Fn("io.write", stdIOWrite),
-			"lines":    Fn("io.lines", stdIOLines),
-			"popen":    Fn("io.popen", stdIOPOpen),
-		},
-	}
+	return NewTable(nil, map[any]any{
+		"stderr":   Stderr,
+		"stdin":    Stdin,
+		"stdout":   Stdout,
+		"input":    Fn("io.input", stdIOInput),
+		"output":   Fn("io.output", stdIOOutput),
+		"stat":     Fn("io.stat", stdIOStat),
+		"touch":    Fn("io.touch", stdIOTouch),
+		"dir":      Fn("io.dir", stdIODir), //nolint:goconst
+		"walk":     Fn("io.walk", stdIOWalk),
+		"open":     Fn("io.open", stdIOOpen),
+		"close":    Fn("io.close", stdIOClose),
+		"flush":    Fn("io.flush", stdIOFlush),
+		"tmpfile":  Fn("io.tmpfile", stdIOTmpfile),
+		"type":     Fn("io.type", stdIOType),
+		opRead:     Fn("io.read", stdIORead),
+		"readline": Fn("io.readline", stdIOReadline),
+		opWrite:    Fn("io.write", stdIOWrite),
+		"lines":    Fn("io.lines", stdIOLines),
+		"popen":    Fn("io.popen", stdIOPOpen),
+	})
 }
 
 // openFileArg returns the file argument of a file method, which must be open.

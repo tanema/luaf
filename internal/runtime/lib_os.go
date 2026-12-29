@@ -15,26 +15,24 @@ func init() {
 }
 
 func createOSLib() *Table {
-	return &Table{
-		hashtable: map[any]any{
-			"clock":      Fn("os.clock", stdOSClock),
-			"execute":    Fn("os.execute", stdOSExecute),
-			"exit":       Fn("os.exit", stdOSExit),
-			"getenv":     Fn("os.getenv", stdOSGetenv),
-			"chdir":      Fn("os.chdir", stdOSChdir),
-			"currentdir": Fn("os.currentdir", stdOSCurrentDir),
-			"link":       Fn("os.link", stdOSLink),
-			"mkdir":      Fn("os.mkdir", stdOSMkDir),
-			"rmdir":      Fn("os.rmdir", stdOSRmDir),
-			"remove":     Fn("os.remove", stdOSRemove),
-			"rename":     Fn("os.rename", stdOSRename),
-			"setlocale":  Fn("os.setlocale", stdOSSetlocale),
-			"tmpname":    Fn("os.tmpname", stdOSTmpname),
-			"time":       Fn("os.time", stdOSTime),
-			"date":       Fn("os.date", stdOSDate),
-			"difftime":   Fn("os.difftime", stdOSDifftime),
-		},
-	}
+	return NewTable(nil, map[any]any{
+		"clock":      Fn("os.clock", stdOSClock),
+		"execute":    Fn("os.execute", stdOSExecute),
+		"exit":       Fn("os.exit", stdOSExit),
+		"getenv":     Fn("os.getenv", stdOSGetenv),
+		"chdir":      Fn("os.chdir", stdOSChdir),
+		"currentdir": Fn("os.currentdir", stdOSCurrentDir),
+		"link":       Fn("os.link", stdOSLink),
+		"mkdir":      Fn("os.mkdir", stdOSMkDir),
+		"rmdir":      Fn("os.rmdir", stdOSRmDir),
+		"remove":     Fn("os.remove", stdOSRemove),
+		"rename":     Fn("os.rename", stdOSRename),
+		"setlocale":  Fn("os.setlocale", stdOSSetlocale),
+		"tmpname":    Fn("os.tmpname", stdOSTmpname),
+		"time":       Fn("os.time", stdOSTime),
+		"date":       Fn("os.date", stdOSDate),
+		"difftime":   Fn("os.difftime", stdOSDifftime),
+	})
 }
 
 func stdOSClock(_ *VM, args []any) ([]any, error) {

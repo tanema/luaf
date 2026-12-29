@@ -9,36 +9,30 @@ import (
 var threadMetatable *Table
 
 func createCoroutineLib() *Table {
-	threadMetatable = &Table{
-		hashtable: map[any]any{
-			string(parse.MetaName):     "THREAD",
-			string(parse.MetaClose):    Fn("coroutine.close", stdThreadClose),
-			string(parse.MetaToString): Fn("thread:__tostring", stdThreadToString),
-			"RUNNING":                  threadStateRunning,
-			"SUSPENDED":                threadStateSuspended,
-			"DEAD":                     threadStateDead,
-			string(parse.MetaIndex): &Table{
-				hashtable: map[any]any{
-					"close":   Fn("coroutine.close", stdThreadClose),
-					"running": Fn("coroutine.running", stdThreadRunning),
-					"status":  Fn("coroutine.status", stdThreadStatus),
-				},
-			},
-		},
-	}
+	threadMetatable = NewTable(nil, map[any]any{
+		string(parse.MetaName):     "THREAD",
+		string(parse.MetaClose):    Fn("coroutine.close", stdThreadClose),
+		string(parse.MetaToString): Fn("thread:__tostring", stdThreadToString),
+		"RUNNING":                  threadStateRunning,
+		"SUSPENDED":                threadStateSuspended,
+		"DEAD":                     threadStateDead,
+		string(parse.MetaIndex): NewTable(nil, map[any]any{
+			"close":   Fn("coroutine.close", stdThreadClose),
+			"running": Fn("coroutine.running", stdThreadRunning),
+			"status":  Fn("coroutine.status", stdThreadStatus),
+		}),
+	})
 
-	return &Table{
-		hashtable: map[any]any{
-			"close":       Fn("coroutine.close", stdThreadClose),
-			"create":      Fn("coroutine.create", stdThreadCreate),
-			"isyieldable": yieldableFn("coroutine.isyieldable", stdThreadIsYieldable),
-			"running":     Fn("coroutine.running", stdThreadRunning),
-			"status":      Fn("coroutine.status", stdThreadStatus),
-			"resume":      Fn("coroutine.resume", stdThreadResume),
-			"yield":       yieldableFn("coroutine.yield", stdThreadYield),
-			"wrap":        Fn("coroutine.wrap", stdThreadWrap),
-		},
-	}
+	return NewTable(nil, map[any]any{
+		"close":       Fn("coroutine.close", stdThreadClose),
+		"create":      Fn("coroutine.create", stdThreadCreate),
+		"isyieldable": yieldableFn("coroutine.isyieldable", stdThreadIsYieldable),
+		"running":     Fn("coroutine.running", stdThreadRunning),
+		"status":      Fn("coroutine.status", stdThreadStatus),
+		"resume":      Fn("coroutine.resume", stdThreadResume),
+		"yield":       yieldableFn("coroutine.yield", stdThreadYield),
+		"wrap":        Fn("coroutine.wrap", stdThreadWrap),
+	})
 }
 
 func stdThreadCreate(vm *VM, args []any) ([]any, error) {

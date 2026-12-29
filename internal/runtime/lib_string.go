@@ -16,41 +16,38 @@ import (
 var stringMetaTable *Table
 
 func createStringLib() *Table {
-	strLib := &Table{
-		hashtable: map[any]any{
-			"byte":     Fn("string.byte", stdStringByte),
-			"char":     Fn("string.char", stdStringChar),
-			"dump":     Fn("string.dump", stdStringDump),
-			"find":     Fn("string.find", stdStringFind),
-			"match":    Fn("string.match", stdStringMatch),
-			"gmatch":   Fn("string.gmatch", stdStringGMatch),
-			"gsub":     Fn("string.gsub", stdStringGSub),
-			"format":   Fn("string.format", stdStringFormat),
-			"lower":    Fn("string.lower", stdStringLower),
-			"rep":      Fn("string.rep", stdStringRep),
-			"reverse":  Fn("string.reverse", stdStringReverse),
-			"upper":    Fn("string.upper", stdStringUpper),
-			"sub":      Fn("string.sub", stdStringSub),
-			"pack":     Fn("string.pack", stdStringPack),
-			"packsize": Fn("string.packsize", stdStringPacksize),
-			"unpack":   Fn("string.unpack", stdStringUnpack),
-		},
-	}
+	strLib := NewTable(nil, map[any]any{
+		"byte":     Fn("string.byte", stdStringByte),
+		"char":     Fn("string.char", stdStringChar),
+		"dump":     Fn("string.dump", stdStringDump),
+		"find":     Fn("string.find", stdStringFind),
+		"match":    Fn("string.match", stdStringMatch),
+		"gmatch":   Fn("string.gmatch", stdStringGMatch),
+		"gsub":     Fn("string.gsub", stdStringGSub),
+		"format":   Fn("string.format", stdStringFormat),
+		"lower":    Fn("string.lower", stdStringLower),
+		"rep":      Fn("string.rep", stdStringRep),
+		"reverse":  Fn("string.reverse", stdStringReverse),
+		"upper":    Fn("string.upper", stdStringUpper),
+		"sub":      Fn("string.sub", stdStringSub),
+		"pack":     Fn("string.pack", stdStringPack),
+		"packsize": Fn("string.packsize", stdStringPacksize),
+		"unpack":   Fn("string.unpack", stdStringUnpack),
+	})
 
 	// if the strings are convertable into numbers.
-	stringMetaTable = &Table{
-		hashtable: map[any]any{
-			string(parse.MetaAdd):   strArith(parse.MetaAdd),
-			string(parse.MetaSub):   strArith(parse.MetaSub),
-			string(parse.MetaMul):   strArith(parse.MetaMul),
-			string(parse.MetaMod):   strArith(parse.MetaMod),
-			string(parse.MetaPow):   strArith(parse.MetaPow),
-			string(parse.MetaDiv):   strArith(parse.MetaDiv),
-			string(parse.MetaIDiv):  strArith(parse.MetaIDiv),
-			string(parse.MetaUNM):   strArith(parse.MetaUNM),
-			string(parse.MetaIndex): strLib,
-		},
-	}
+	stringMetaTable = NewTable(nil, map[any]any{
+		string(parse.MetaAdd):   strArith(parse.MetaAdd),
+		string(parse.MetaSub):   strArith(parse.MetaSub),
+		string(parse.MetaMul):   strArith(parse.MetaMul),
+		string(parse.MetaMod):   strArith(parse.MetaMod),
+		string(parse.MetaPow):   strArith(parse.MetaPow),
+		string(parse.MetaDiv):   strArith(parse.MetaDiv),
+		string(parse.MetaIDiv):  strArith(parse.MetaIDiv),
+		string(parse.MetaUNM):   strArith(parse.MetaUNM),
+		string(parse.MetaIndex): strLib,
+	})
+
 	return strLib
 }
 

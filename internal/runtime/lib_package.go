@@ -30,22 +30,21 @@ var (
 	pkgBuiltinPaths = []string{"lib/?.lua", "lib/?/init.lua"}
 	pkgSearchers    = NewTable([]any{Fn("package.searchpath", stdPkgSearchPath)}, nil)
 	searchPaths     = strings.Join(pkgpathdefault, pkgTemplateSeparator)
-	loadedPackages  = &Table{hashtable: map[any]any{}}
-	stdPackageLib   = &Table{
-		hashtable: map[any]any{
-			"config": strings.Join([]string{
-				pkgPathSeparator,
-				pkgTemplateSeparator,
-				pkgSubstitutionPoint,
-				pkgExecutableDirWin,
-				pkgIgnoreMark,
-			}, "\n"),
-			"loaded":     loadedPackages,
-			"path":       searchPaths,
-			"searchers":  pkgSearchers,
-			"searchpath": Fn("package.searchpath", stdPkgSearchPath),
-		},
-	}
+	loadedPackages  = NewTable(nil, map[any]any{})
+	stdPackageLib   = NewTable(nil, map[any]any{
+		"config": strings.Join([]string{
+			pkgPathSeparator,
+			pkgTemplateSeparator,
+			pkgSubstitutionPoint,
+			pkgExecutableDirWin,
+			pkgIgnoreMark,
+		}, "\n"),
+		"loaded":     loadedPackages,
+		"path":       searchPaths,
+		"searchers":  pkgSearchers,
+		"searchpath": Fn("package.searchpath", stdPkgSearchPath),
+	})
+
 	stdBuiltinPkgs  = []string{"coroutine", "debug", "io", "math", "os", "string", "table", "utf8"}
 	builtinPackages = map[string]func() *Table{
 		"coroutine": createCoroutineLib,
@@ -71,7 +70,7 @@ func stdRequire(vm *VM, args []any) ([]any, error) {
 		if err != nil {
 			return nil, err
 		} else if found {
-			loadedPackages.hashtable[modName] = lib
+			_ = loadedPackages.Set(modName, lib)
 			return []any{lib}, nil
 		}
 	}
@@ -92,9 +91,8 @@ func newModuleNotFoundErr(modName string) error {
 }
 
 func searchLibCache(_ *VM, modName string) (bool, any, error) {
-	loadedCache := loadedPackages.hashtable
-	lib, found := loadedCache[modName]
-	return found, lib, nil
+	lib := loadedPackages.rawGetStr(modName)
+	return lib != nil, lib, nil
 }
 
 func searchStdLib(_ *VM, modName string) (bool, any, error) {

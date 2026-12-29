@@ -30,6 +30,7 @@ type (
 		handler      any   // xpcall message handler for a protected frame
 		closeErr     error // pending error for the rest of the __close calls when one yielded
 		unwinding    bool  // a __close yielded while the frame was unwound by an error
+		released     bool  // frame is in the free list, only tracked with luafdebug
 	}
 	callInfo struct {
 		parse.LineInfo
@@ -42,6 +43,7 @@ type (
 		cancel     func()
 		env        *Table
 		yieldFrame *frame
+		framePool  []*frame
 		vmargs     []any
 		Stack      []any
 
@@ -329,7 +331,7 @@ func (vm *VM) Run(label, src string) error {
 }
 
 func (vm *VM) newYieldable(fn any) (*VM, error) {
-	if typeName(fn) != string(TypeNameFunction) {
+	if typeName(fn) != typeNameFunction {
 		return nil, fmt.Errorf("cannot create a thread from a %s", typeName(fn))
 	}
 	return &VM{
@@ -934,6 +936,7 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 
 			switch tfn := fnVal.(type) {
 			case *Closure:
+				var tailCaller *frame
 				if bytecode.GetOp(instruction) == bytecode.TAILCALL {
 					vm.popCallstack()
 					vm.closeUpvalues(f)
@@ -941,11 +944,16 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 					copy(vm.Stack[f.framePointer-1:], vm.Stack[ifn:vm.top])
 					vm.truncate(f.framePointer - 1 + n)
 					ifn = f.framePointer - 1
+					tailCaller = f
 					f = f.prev
 				}
 				var newFrame *frame
 				if newFrame, err = vm.closureFrame(f, tfn, ifn); err != nil {
 					goto VM_ERROR
+				}
+				if tailCaller != nil {
+					newFrame.finish, newFrame.protected, newFrame.handler = tailCaller.finish, tailCaller.protected, tailCaller.handler
+					vm.releaseFrame(tailCaller)
 				}
 				f = newFrame
 				f.pc = -1 // because at the end of this instruction it will be incremented
@@ -1017,7 +1025,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 				break
 			}
 			vm.cleanup(f, f.framePointer-1)
+			callee := f
 			f = f.prev
+			vm.releaseFrame(callee)
 			vm.settle(f, f.fn.ByteCodes[f.pc])
 		case bytecode.RETURN1:
 			addr := f.framePointer + bytecode.GetA(instruction)
@@ -1032,7 +1042,9 @@ func (vm *VM) eval(f *frame, pushFrame bool) ([]any, error) {
 			}
 			returnVal := vm.Stack[addr]
 			vm.cleanup(f, f.framePointer-1)
+			callee := f
 			f = f.prev
+			vm.releaseFrame(callee)
 			if _, err = vm.push(returnVal); err != nil {
 				goto VM_ERROR
 			}
@@ -1282,15 +1294,17 @@ func (vm *VM) index(source, key any) (any, error) {
 				return res, nil
 			}
 		}
-		metatable := getMetatable(table)
-		mIndex := string(parse.MetaIndex)
-		if metatable == nil || metatable.hashtable[mIndex] == nil {
+		var handler any
+		if metatable := getMetatable(table); metatable != nil {
+			handler = metatable.rawGetStr(string(parse.MetaIndex))
+		}
+		if handler == nil {
 			if isTable {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("attempt to index a %v value", nameOfType(table))
 		}
-		switch metaVal := metatable.hashtable[mIndex].(type) {
+		switch metaVal := handler.(type) {
 		case *GoFunc, *Closure:
 			if res, err := vm.call(metaVal, []any{source, key}); err != nil {
 				return nil, err
@@ -1316,15 +1330,17 @@ func (vm *VM) newIndex(table, key, value any) error {
 				return tbl.Set(key, value)
 			}
 		}
-		metatable := getMetatable(table)
-		mNewIndex := string(parse.MetaNewIndex)
-		if metatable == nil || metatable.hashtable[mNewIndex] == nil {
+		var handler any
+		if metatable := getMetatable(table); metatable != nil {
+			handler = metatable.rawGetStr(string(parse.MetaNewIndex))
+		}
+		if handler == nil {
 			if isTbl {
 				return tbl.Set(key, value)
 			}
 			return fmt.Errorf("attempt to index a %v value", nameOfType(table))
 		}
-		switch metaVal := metatable.hashtable[mNewIndex].(type) {
+		switch metaVal := handler.(type) {
 		case *GoFunc, *Closure:
 			_, err := vm.call(metaVal, []any{table, key, value})
 			return err
@@ -1363,7 +1379,11 @@ func (vm *VM) callFrame(fn any, params []any) (*frame, error) {
 		} else if _, err := vm.push(params...); err != nil {
 			return nil, err
 		}
-		return &frame{framePointer: ifn + 1, top: ifn + 1 + goCallTrampoline.MaxStackSize, fn: goCallTrampoline}, nil
+		f := vm.allocFrame()
+		f.fn = goCallTrampoline
+		f.framePointer = ifn + 1
+		f.top = ifn + 1 + goCallTrampoline.MaxStackSize
+		return f, nil
 	}
 }
 
@@ -1412,16 +1432,40 @@ func (vm *VM) closureFrame(prev *frame, cls *Closure, ifn int64) (*frame, error)
 	if err := vm.setTop(top); err != nil {
 		return nil, err
 	}
-	return &frame{
-		prev:         prev,
-		fn:           cls.val,
-		framePointer: framePointer,
-		top:          top,
-		xargs:        xargs,
-		upvals:       cls.upvalues,
-		openBrokers:  []*upvalueBroker{},
-		tbcValues:    []int64{},
-	}, nil
+	f := vm.allocFrame()
+	f.prev = prev
+	f.fn = cls.val
+	f.framePointer = framePointer
+	f.top = top
+	f.xargs = xargs
+	f.upvals = cls.upvalues
+	return f, nil
+}
+
+func (vm *VM) allocFrame() *frame {
+	n := len(vm.framePool)
+	if n == 0 {
+		return &frame{}
+	}
+	f := vm.framePool[n-1]
+	vm.framePool = vm.framePool[:n-1]
+	f.released, f.pc = false, 0
+	return f
+}
+
+// releaseFrame resets f and adds it to the free list. f must not be used after.
+func (vm *VM) releaseFrame(f *frame) {
+	if checkStack && f.released {
+		panic("frame released twice")
+	}
+	clear(f.openBrokers)
+	*f = frame{
+		openBrokers: f.openBrokers[:0],
+		tbcValues:   f.tbcValues[:0],
+		released:    checkStack,
+		pc:          -2,
+	}
+	vm.framePool = append(vm.framePool, f)
 }
 
 // ret returns nret values at addr from frame f. It returns the frame to continue
@@ -1443,21 +1487,23 @@ func (vm *VM) ret(f *frame, addr, nret int64) (*frame, []any, error) {
 	retVals := make([]any, nret)
 	copy(retVals, vm.Stack[addr:addr+nret])
 	vm.cleanup(f, f.framePointer-1)
+	prev, finish, protected := f.prev, f.finish, f.protected
+	vm.releaseFrame(f)
 	switch {
-	case f.prev == nil:
+	case prev == nil:
 		return nil, retVals, nil
-	case f.finish:
-		if f.protected {
+	case finish:
+		if protected {
 			vm.handlers = vm.handlers[:len(vm.handlers)-1]
 			retVals = append([]any{true}, retVals...)
 		}
-		return vm.finishOp(f.prev, retVals)
+		return vm.finishOp(prev, retVals)
 	default:
 		if _, err := vm.push(retVals...); err != nil {
-			return f.prev, nil, err
+			return prev, nil, err
 		}
-		vm.settle(f.prev, f.prev.fn.ByteCodes[f.prev.pc])
-		return f.prev, nil, nil
+		vm.settle(prev, prev.fn.ByteCodes[prev.pc])
+		return prev, nil, nil
 	}
 }
 
@@ -1610,15 +1656,17 @@ func (vm *VM) unwind(f *frame, err error) (*frame, []any, error) {
 			return nil, nil, err
 		}
 		vm.cleanup(f, f.framePointer-1)
-		if !f.protected || !f.finish {
-			f = f.prev
+		prev, catches, handler := f.prev, f.protected && f.finish, f.handler
+		vm.releaseFrame(f)
+		if !catches {
+			f = prev
 			continue
 		}
 		vm.handlers = vm.handlers[:len(vm.handlers)-1]
 		if !isHandled(err) {
-			err = vm.applyHandler(f.handler, err)
+			err = vm.applyHandler(handler, err)
 		}
-		return vm.finishOp(f.prev, []any{false, getErrVal(err)})
+		return vm.finishOp(prev, []any{false, getErrVal(err)})
 	}
 	return nil, nil, err
 }
@@ -1678,15 +1726,15 @@ func (vm *VM) toString(val any) (string, error) {
 	switch tin := val.(type) {
 	case *Table:
 		if mt := getMetatable(val); mt != nil {
-			if mt.hashtable[string(parse.MetaToString)] != nil {
-				res, err := vm.call(mt.hashtable[string(parse.MetaToString)], []any{val})
+			if mt.rawGetStr(string(parse.MetaToString)) != nil {
+				res, err := vm.call(mt.rawGetStr(string(parse.MetaToString)), []any{val})
 				if err != nil {
 					return "", err
 				} else if len(res) == 0 || !isString(res[0]) {
 					return "", errors.New("'__tostring' must return a string")
 				}
 				return res[0].(string), nil
-			} else if name := mt.hashtable[string(parse.MetaName)]; name != nil {
+			} else if name := mt.rawGetStr(string(parse.MetaName)); name != nil {
 				return vm.toString(name)
 			}
 		}

@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 
@@ -56,7 +55,7 @@ func createDefaultEnv(withLibs bool) *Table {
 			libsLoaded = true
 		}
 		for _, name := range stdBuiltinPkgs {
-			_ = env.Set(name, loadedPackages.hashtable[name])
+			_ = env.Set(name, loadedPackages.rawGetStr(name))
 		}
 	}
 	return env
@@ -282,7 +281,7 @@ func stdLoad(vm *VM, args []any) ([]any, error) {
 	chunkname := "chunk"
 	if str, isStr := args[0].(string); isStr {
 		src = str
-	} else if typeName(args[0]) == string(TypeNameFunction) {
+	} else if typeName(args[0]) == typeNameFunction {
 		var buf strings.Builder
 		for {
 			res, err := vm.call(args[0], []any{})
@@ -373,11 +372,9 @@ func loadedChunkUpvalues(fn *parse.FnProto, env any) []*upvalueBroker {
 func assertArguments(args []any, methodName string, assertions ...string) error {
 	for i, assertion := range assertions {
 		types, optional := strings.CutPrefix(assertion, "~")
-		splitFn := func(c rune) bool { return c == '|' }
-		typeSet := strings.FieldsFunc(types, splitFn)
 		if i >= len(args) || (optional && args[i] == nil) {
 			if !optional {
-				return argumentErr(i+1, methodName, fmt.Errorf("%v expected, got no value", fmtParamTypes(typeSet)))
+				return argumentErr(i+1, methodName, fmt.Errorf("%v expected, got no value", fmtParamTypes(types)))
 			}
 			continue
 		} else if types == "value" {
@@ -386,15 +383,21 @@ func assertArguments(args []any, methodName string, assertions ...string) error 
 			args[i] = ToString(args[i]) // numbers are accepted as strings, like luaL_checklstring
 		} else if num := coerceNumberArg(args[i], types); num != nil {
 			args[i] = num // numeric strings are accepted as numbers, like luaL_checknumber
-		} else if !slices.Contains(typeSet, nameOfType(args[i])) {
-			return argumentErr(
-				i+1,
-				methodName,
-				fmt.Errorf("%v expected, got %v", fmtParamTypes(typeSet), nameOfType(args[i])),
-			)
+		} else if name := nameOfType(args[i]); !acceptsType(types, name) {
+			return argumentErr(i+1, methodName, fmt.Errorf("%v expected, got %v", fmtParamTypes(types), name))
 		}
 	}
 	return nil
+}
+
+// acceptsType reports whether name is one of the | separated type names in types.
+func acceptsType(types, name string) bool {
+	for typ := range strings.SplitSeq(types, "|") {
+		if typ == name {
+			return true
+		}
+	}
+	return false
 }
 
 // coerceNumberArg converts a string argument to a number when the parameter is
@@ -406,7 +409,8 @@ func coerceNumberArg(arg any, types string) any {
 	return toNumberArg(arg)
 }
 
-func fmtParamTypes(types []string) string {
+func fmtParamTypes(typeList string) string {
+	types := strings.FieldsFunc(typeList, func(c rune) bool { return c == '|' })
 	if len(types) == 1 {
 		return types[0]
 	} else if len(types) == 2 {

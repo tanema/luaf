@@ -718,7 +718,7 @@ func TestVM_Eval(t *testing.T) {
 				bytecode.IABC(bytecode.SETTABLE, 0, 1, 1, true),
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 			},
-			result: []any{&Table{val: []any{}, hashtable: map[any]any{"hello": "world"}, keyCache: []any{"hello"}}},
+			result: []any{&Table{val: []any{}, entries: []tableEntry{{key: "hello", val: "world"}}}},
 		},
 		{
 			desc:      "GETTABLE",
@@ -742,7 +742,7 @@ func TestVM_Eval(t *testing.T) {
 				bytecode.IvABC(bytecode.SETLIST, 0, 4, 1, false),
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 			},
-			result: []any{&Table{val: []any{int64(20), int64(20), int64(20)}, hashtable: map[any]any{}}},
+			result: []any{&Table{val: []any{int64(20), int64(20), int64(20)}}},
 		},
 		{
 			desc: "SETLIST with defined count at c position",
@@ -754,7 +754,7 @@ func TestVM_Eval(t *testing.T) {
 				bytecode.IvABC(bytecode.SETLIST, 0, 4, 3, false),
 				bytecode.IAB(bytecode.RETURN, 0, 2),
 			},
-			result: []any{&Table{val: []any{nil, nil, int64(20), int64(20), int64(20)}, hashtable: map[any]any{}}},
+			result: []any{&Table{val: []any{nil, nil, int64(20), int64(20), int64(20)}}},
 		},
 		{
 			desc:      "RETURN all values",
@@ -1005,8 +1005,7 @@ func TestVM_Eval(t *testing.T) {
 				},
 			}},
 			result: []any{&Table{
-				val:       []any{int64(1), int64(2), int64(3)},
-				hashtable: map[any]any{},
+				val: []any{int64(1), int64(2), int64(3)},
 			}},
 		},
 	}
@@ -1407,6 +1406,203 @@ func TestVM_ExplistWantExcess(t *testing.T) {
 			return table.concat(order, ","), table.concat(seen, ",")
 		`)
 		assert.Equal(t, []any{"1,2,3,4,5", "1,2"}, result)
+	})
+}
+
+func TestVM_FrameReuse(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		desc string
+		src  string
+		want []any
+	}{
+		{desc: "recursion", want: []any{int64(610)}, src: `
+			local function fib(n) if n < 2 then return n end return fib(n-1) + fib(n-2) end
+			return fib(15)`},
+		{desc: "mutual recursion", want: []any{true, false}, src: `
+			local isOdd
+			local function isEven(n) if n == 0 then return true end return isOdd(n-1) end
+			function isOdd(n) if n == 0 then return false end return isEven(n-1) end
+			return isEven(100), isEven(51)`},
+		{desc: "tail calls deeper than the call depth limit", want: []any{int64(1000)}, src: `
+			local function count(n, acc) if n == 0 then return acc end return count(n-1, acc+1) end
+			return count(1000, 0)`},
+		{desc: "upvalues outlive reused frames", want: []any{"1,2,3"}, src: `
+			local fns = {}
+			local function make(n)
+				local v = n
+				fns[n] = function() return v end
+				return v
+			end
+			for i = 1, 3 do make(i) end
+			local function noise(n) return n > 0 and noise(n-1) end
+			noise(10)
+			return fns[1]() .. "," .. fns[2]() .. "," .. fns[3]()`},
+		{desc: "to-be-closed values in reused frames", want: []any{int64(5)}, src: `
+			local closed = 0
+			local mt = {__close = function() closed = closed + 1 end}
+			local function use() local x <close> = setmetatable({}, mt) return 1 end
+			for _ = 1, 5 do use() end
+			return closed`},
+		{desc: "error unwinding through pcall", want: []any{false, int64(55)}, src: `
+			local function boom(n) if n == 0 then error("x") end return boom(n-1) + 1 end
+			local ok = pcall(boom, 20)
+			local function sum(n) if n == 0 then return 0 end return n + sum(n-1) end
+			return ok, sum(10)`},
+		{desc: "coroutine yields mid chain", want: []any{"a1,a2,a3,done"}, src: `
+			local function inner(tag)
+				coroutine.yield(tag .. 1)
+				coroutine.yield(tag .. 2)
+				return tag .. 3
+			end
+			local function outer(tag) return (inner(tag)) end
+			local co = coroutine.wrap(function() coroutine.yield(outer("a")) return "done" end)
+			local function noise(n) return n > 0 and noise(n-1) end
+			local out = {}
+			for _ = 1, 4 do noise(10) out[#out+1] = co() end
+			return table.concat(out, ",")`},
+		{desc: "pcall resumed after a yield", want: []any{true, "r", false}, src: `
+			local co = coroutine.create(function()
+				local ok, v = pcall(function() return coroutine.yield() end)
+				local bad = pcall(function() coroutine.yield() error("e") end)
+				return ok, v, bad
+			end)
+			coroutine.resume(co)
+			coroutine.resume(co, "r")
+			local _, ok, v, bad = coroutine.resume(co)
+			return ok, v, bad`},
+		{desc: "close yielding during return", want: []any{"y", int64(7)}, src: `
+			local co = coroutine.wrap(function()
+				local function f()
+					local x <close> = setmetatable({}, {__close = function() coroutine.yield("y") end})
+					return 7
+				end
+				return f()
+			end)
+			return co(), co()`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			fn, err := parse.Parse("test", strings.NewReader(tc.src), parse.ModeText, conf.New())
+			require.NoError(t, err)
+			vm, err := New(context.Background(), conf.New())
+			require.NoError(t, err)
+			result, err := vm.Eval(fn)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result)
+		})
+	}
+}
+
+func TestVM_TailCallAfterYieldInPcall(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		desc string
+		src  string
+		want []any
+	}{
+		{desc: "returns through pcall", want: []any{true, "tail"}, src: `
+			local function id(...) return ... end
+			local co = coroutine.wrap(function()
+				local ok, v = pcall(function() coroutine.yield() return id("tail") end)
+				return ok, v
+			end)
+			co()
+			return co()`},
+		{desc: "chain of tail calls", want: []any{true, int64(0)}, src: `
+			local function down(n) if n == 0 then return n end return down(n-1) end
+			local co = coroutine.wrap(function()
+				local ok, v = pcall(function() coroutine.yield() return down(10) end)
+				return ok, v
+			end)
+			co()
+			return co()`},
+		{desc: "error is caught by pcall", want: []any{false, true}, src: `
+			local function boom() error("boom") end
+			local co = coroutine.wrap(function()
+				local ok, e = pcall(function() coroutine.yield() return boom() end)
+				return ok, string.find(e, "boom") ~= nil
+			end)
+			co()
+			return co()`},
+		{desc: "error goes through the xpcall handler", want: []any{false, "handled"}, src: `
+			local function boom() error("boom") end
+			local co = coroutine.wrap(function()
+				local ok, v = xpcall(function() coroutine.yield() return boom() end, function() return "handled" end)
+				return ok, v
+			end)
+			co()
+			return co()`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+			fn, err := parse.Parse("test", strings.NewReader(tc.src), parse.ModeText, conf.New())
+			require.NoError(t, err)
+			vm, err := New(context.Background(), conf.New())
+			require.NoError(t, err)
+			result, err := vm.Eval(fn)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result)
+		})
+	}
+}
+
+func TestVM_FramePool(t *testing.T) {
+	t.Parallel()
+
+	newVM := func(t *testing.T) *VM {
+		t.Helper()
+		vm, err := New(context.Background(), conf.New())
+		require.NoError(t, err)
+		return vm
+	}
+
+	t.Run("pool grows to the deepest call and is reused", func(t *testing.T) {
+		t.Parallel()
+		fn, err := parse.Parse("test", strings.NewReader(`
+			local function down(n) if n == 0 then return 0 end return down(n-1) + 1 end
+			return down(50)`), parse.ModeText, conf.New())
+		require.NoError(t, err)
+		vm := newVM(t)
+		_, err = vm.Eval(fn)
+		require.NoError(t, err)
+		size := len(vm.framePool)
+		assert.GreaterOrEqual(t, size, 50)
+		_, err = vm.Eval(fn)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, len(vm.framePool), size+1)
+	})
+
+	t.Run("allocated frames are reset", func(t *testing.T) {
+		t.Parallel()
+		vm := newVM(t)
+		f := vm.allocFrame()
+		f.pc, f.finish, f.protected, f.handler = 3, true, true, "h"
+		f.openBrokers = append(f.openBrokers, &upvalueBroker{})
+		f.tbcValues = append(f.tbcValues, 1)
+		vm.releaseFrame(f)
+		reused := vm.allocFrame()
+		require.Same(t, f, reused)
+		assert.Equal(t, int64(0), reused.pc)
+		assert.False(t, reused.finish || reused.protected || reused.released)
+		assert.Nil(t, reused.handler)
+		assert.Empty(t, reused.openBrokers)
+		assert.Empty(t, reused.tbcValues)
+	})
+
+	t.Run("double release panics with luafdebug", func(t *testing.T) {
+		t.Parallel()
+		if !checkStack {
+			t.Skip("only checked with luafdebug")
+		}
+		vm := newVM(t)
+		f := vm.allocFrame()
+		vm.releaseFrame(f)
+		assert.Panics(t, func() { vm.releaseFrame(f) })
 	})
 }
 

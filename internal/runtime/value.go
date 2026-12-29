@@ -28,6 +28,17 @@ type (
 	}
 )
 
+const (
+	typeNameNil      = "nil"
+	typeNameNumber   = "number"
+	typeNameString   = "string"
+	typeNameBoolean  = "boolean"
+	typeNameTable    = "table"
+	typeNameFunction = "function"
+	typeNameUserdata = "userdata"
+	typeNameThread   = "thread"
+)
+
 func (fn *GoFunc) String() string {
 	return fmt.Sprintf("function:[%s()]", fn.name)
 }
@@ -208,7 +219,7 @@ func ToString(val any) string {
 	case string:
 		return tin
 	case *Table:
-		return fmt.Sprintf("table: %p", tin.val)
+		return tin.String()
 	case error:
 		return tin.Error()
 	case bool:
@@ -228,8 +239,8 @@ func findMetavalue(op parse.MetaMethod, val any) any {
 	if val == nil {
 		return nil
 	}
-	if mt := getMetatable(val); mt != nil && mt.hashtable[string(op)] != nil {
-		return mt.hashtable[string(op)]
+	if mt := getMetatable(val); mt != nil {
+		return mt.rawGetStr(string(op))
 	}
 	return nil
 }
@@ -339,7 +350,7 @@ func toIntExact(val any) (int64, bool) {
 // useful for error messages.
 func nameOfType(val any) string {
 	if mt := getMetatable(val); mt != nil {
-		if name, ok := mt.hashtable[string(parse.MetaName)].(string); ok {
+		if name, ok := mt.rawGetStr(string(parse.MetaName)).(string); ok {
 			return name
 		}
 	}
@@ -350,21 +361,21 @@ func nameOfType(val any) string {
 func typeName(in any) string {
 	switch in.(type) {
 	case int64, float64:
-		return string(TypeNameNumber)
+		return typeNameNumber
 	case bool:
-		return string(TypeNameBoolean)
+		return typeNameBoolean
 	case *Closure, *GoFunc:
-		return string(TypeNameFunction)
+		return typeNameFunction
 	case *Table:
-		return string(TypeNameTable)
+		return typeNameTable
 	case *VM:
-		return string(TypeNameThread)
+		return typeNameThread
 	case string:
-		return string(TypeNameString)
+		return typeNameString
 	case nil:
-		return string(TypeNameNil)
+		return typeNameNil
 	default:
-		return string(TypeNameUserdata)
+		return typeNameUserdata
 	}
 }
 
